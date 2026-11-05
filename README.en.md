@@ -13,13 +13,10 @@ When you have a dozen sessions open in DeepSeek Harness (DSH), the built-in side
 
 ## Preview
 
-**Activity View**: Click the bell in the sidebar header (or press `⌥⌘U` / `Ctrl+Alt+U`) to see running, awaiting-action, and unread chats under **Priority**, then mark everything read in one click when you're caught up.
+![Session Sidebar Demo](./docs/sidebar-demo.gif)
 
-![Activity View demo](./docs/demo-activity.en.gif)
-
-**Pinning & drag ordering**: Pin frequently used chats to the top-level **Pinned** list (tagged with the workspace each chat came from) or keep them pinned inside their own workspace, and drag rows to reorder them.
-
-![Dual pinning demo](./docs/demo-pins.en.gif)
+- **Pinning & drag ordering**: Pin frequently used chats to the top-level **Pinned** list (tagged with the source workspace badge) or keep them pinned inside their own workspace; switch modes easily and drag rows to reorder.
+- **Activity View & Priority triage**: Click the bell in the sidebar header (or press `⌥⌘U` / `Ctrl+Alt+U`) to see running (with live spinner and subagent count), awaiting-action, and unread chats under **Priority**, then mark everything read in one click when you're caught up.
 
 ## Installation
 
