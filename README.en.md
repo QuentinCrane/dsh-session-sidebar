@@ -7,221 +7,123 @@
 
 [简体中文](README.md) | English
 
-A Codex-style session sidebar plugin for DeepSeek Harness (DSH), supporting both DSH Web and DSH Desktop. Features a real-time **Activity View** for running, pending-action, and unread completed chats, a **Dual Session Pinning** system with a standalone top-level **Pinned** space (with source workspace badges), and a unified `activity_pins` Agent tool.
+When you have a dozen sessions open in DeepSeek Harness (DSH), the built-in sidebar only lists them by workspace. Figuring out which chat is still running, which one is stuck waiting for tool approval, and which one finished ten minutes ago usually means clicking through them one by one.
 
-## 🎯 Why this plugin?
+`dsh-session-sidebar` brings a Codex-inspired sidebar to DSH Web and Desktop. It adds an **Activity View** that puts running, blocked, and unread chats in one place, plus a top-level **Pinned** list so you can pin cross-project chats above individual workspace folders.
 
-Running many AI coding sessions in parallel is the norm: some are executing long tasks, some are waiting on your tool approval or an answer, and others finished while you were away. The native sidebar lays them out as a static tree — which chat is running, waiting on you, or freshly finished is something you discover by clicking each one.
+## Preview
 
-This plugin brings the **Codex desktop Activity / Inbox experience** to DSH: an inbox-style **Activity View** that triages **running, pending-approval, and unread** chats in real time, plus a standalone Pinned space, a workspace tree, drag-and-drop ordering, and full-text session search — so multi-session management becomes "check the inbox", not "walk the tree".
+**Activity View**: Click the bell in the sidebar header (or press `⌥⌘U` / `Ctrl+Alt+U`) to see running, awaiting-action, and unread chats under **Priority**, then mark everything read in one click when you're caught up.
 
-<p align="center">
-  <img src="./icon.svg" alt="dsh-session-sidebar" width="84" />
-</p>
+![Activity View demo](./docs/demo-activity.en.gif)
 
-## 🎬 See it in action
+**Pinning & drag ordering**: Pin frequently used chats to the top-level **Pinned** list (tagged with the workspace each chat came from) or keep them pinned inside their own workspace, and drag rows to reorder them.
 
-**1. Activity View**: bell → Priority cards → live status changes → mark all as read
+![Dual pinning demo](./docs/demo-pins.en.gif)
 
-![Activity View walkthrough](./docs/demo-activity.en.gif)
+## Installation
 
-*Click the bell (or press `⌥⌘U` / `Ctrl+Alt+U`) to toggle Activity View. The **Priority** section surfaces running, approval/plan/question-blocked, and completed-unread chats; states update as turns progress, and the `...` menu can mark everything as read in one click.*
-
-**2. Dual pinning**: session menu → standalone Pinned list → switch pin mode → drag to reorder
-
-![Dual pinning walkthrough](./docs/demo-pins.en.gif)
-
-*Each chat can be pinned to the standalone **Pinned** list or inside its own workspace. The Pinned list sits alongside Workspaces and shows a `📁 source workspace` badge; 🎛️ switches between the three pin modes, and dragging a row switches to manual ordering.*
-
-> 📝 These are **schematic animations** drawn with the plugin's real UI labels, not screen recordings. If you have real captures, replace the matching files under `docs/`, or regenerate them with `docs/generate_demo_gifs.py` (see **Architecture & Development** below).
-
-## ⚡ Get started in 30 seconds
+DSH Web and DSH Desktop use separate profiles, so install the plugin for whichever environment you use:
 
 ```sh
-# 1. Install (Web and Desktop profiles are independent — install for each one you use)
-dsh plugin --profile web add github:QuentinCrane/dsh-session-sidebar
-```
-
-2. Restart or refresh DSH; the sidebar is now provided by the plugin (no config files needed).
-3. Click 🔔 or press `⌥⌘U` / `Ctrl+Alt+U` to see what's **running, waiting on you, or finished while you were away**.
-4. Open any chat's `...` menu and choose **Pin to Pinned list** or **Pin in workspace**.
-
-> Every preference can be changed live from the sidebar and is persisted automatically.
-
-## ✨ Features
-
-- **Codex-Style Activity View**: Click the notification bell in the sidebar header (or press `⌥⌘U` / `Ctrl+Alt+U`) to toggle Activity View. The bell displays live unread indicators and amber pending-action badges, and expands directly into the activity feed even from collapsed Rail Mode.
-- **Priority Card Section & Date-Grouped Feed**: The top **Priority** section surfaces actively running chats (with subagent counts), chats awaiting approval/plan review/answers, and newly completed unread chats. Below, conversations across workspaces are grouped by `Today`, `Yesterday`, weekday, and date with source workspace labels and clean 2-line assistant reply previews.
-- **Dual Pinning & Standalone "Pinned" Space**: Choose between `hybrid` (per-session choice), `space` (all pins in a top-level **Pinned** space), and `workspace` (all pins inside their own workspace). The standalone **Pinned** space sits alongside Workspaces, displays each chat's source workspace (`📁 Workspace`), and supports collapsing, drag-and-drop ordering, and hiding space-pinned chats in their origin workspace.
-- **Full-Featured Workspace & Session Sidebar**: Occupies `sidebar.workspaces` and `shell.overlay` with **Workspace / Workspace Tree / Single List** grouping, **Last Updated / Manual** drag ordering, debounced full-text message history search, archive filtering (with safe stop-and-archive confirmation for running chats), session forking, renaming, Session ID copying, and a built-in folder picker modal.
-- **Incremental Session Projections & Durable Sync**: Folds turn completion timestamps and markdown-stripped reply snippets incrementally via `ctx.sessionProjections` (`dshSessionSidebar`) with lazy cold-session hydration. Pin scopes and read watermarks persist in Host `storageDomain` while staying synchronized with native `workspaceRegistry` pins.
-- **Shared UI & Agent Surface (`activity_pins`)**: Exposes the `activity_pins` tool backed by the exact same Host state machine as `/dsh-session-sidebar/api`, letting agents inspect unread/running sessions, organize pins, or mark chats read on your behalf.
-
-## 🚀 Installation
-
-Install using the official DSH CLI. Web and Desktop have separate profiles:
-
-```sh
-# For DSH Web
+# DSH Web
 dsh plugin --profile web add github:QuentinCrane/dsh-session-sidebar
 
-# For DSH Desktop
+# DSH Desktop
 dsh plugin --profile desktop add github:QuentinCrane/dsh-session-sidebar
 ```
 
-> **Desktop Note**: Launch DSH Desktop once to initialize its profile, fully quit it, and run Desktop's bundled `dsh` CLI (enable it via **Manage dsh Command** in the app if not on your PATH). See the [Desktop guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#bundled-command-runtime).
+Refresh the page (Web) or restart the app (Desktop) and the new sidebar takes over right away. No extra config files needed.
 
-To install from a local repository checkout (quote the argument if the path contains special characters):
+> **Desktop note**: On a fresh DSH Desktop install, open the app once so it initializes its profile, quit it completely, and then run Desktop's bundled `dsh` CLI. If `dsh` isn't on your `PATH`, enable it from **Manage dsh Command** in the app menu (see the [Desktop docs](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#bundled-command-runtime)).
 
-```sh
-dsh plugin --profile <profile> add "link:/absolute/path/to/dsh-session-sidebar"
-```
-
-## ⚙️ Usage & Configuration
-
-`dsh-session-sidebar` works out of the box with zero manual YAML configuration—every option can be adjusted live from the sidebar UI:
-
-1. **Keyboard Shortcut & Top Toolbar**:
-   - **Toggle Activity View (🔔 / `⌥⌘U` or `Ctrl+Alt+U`)**: Switch between Activity View and Workspace Browser anytime (customizable in DSH Shortcuts by searching `activity view`).
-   - **Search Sessions (🔍)**: Filter by session title or workspace name immediately, with debounced full-text message history search (`Esc` to clear).
-   - **View & Pin Options (🎛️)**: Switch **Pin display mode**, **Group by** (`Workspace` / `Workspace tree` / `Single list`), **Order by** (`Last updated` / `Manual`), and **Archived filter**.
-2. **Pinned Space & Per-Session Menus (`...`)**:
-   - Click `...` on the top-level **Pinned** header to configure quick-pin target defaults, **Hide pinned sessions from their workspace**, and **Show Pinned list when empty**.
-   - Use any session row's hover pin button or `...` menu to **Pin to Pinned list**, **Pin in workspace**, switch between the two, **Mark as read / unread**, rename, fork, archive, or copy Session ID.
-3. **Activity View Filter Menu (`...` next to `Priority`)**:
-   - Toggle the **Priority**, include **Pinned** or **Scheduled tasks** in Priority, filter to **Unread & running only**, **Mark all as read**, or jump to **Archived sessions**.
-4. **Profile Patch (`cordis.patch.yml`)**:
-   Included out of the box. Global pin scopes and read watermarks persist in Host `storageDomain` (`dsh-session-sidebar`), while view expansion and grouping preferences persist per browser in `localStorage`:
-
-```yaml
-- insert:
-    - id: dsh-session-sidebar
-      name: 'dsh-session-sidebar'
-      config: {}
-```
-
-### Quick reference
-
-| I want to… | Do this |
-|---|---|
-| See what's running / waiting on me / just finished | Click 🔔 or press `⌥⌘U` / `Ctrl+Alt+U` |
-| Keep only actionable chats | `...` next to `Priority` → **Unread & running only** |
-| Clear every unread indicator | `...` next to `Priority` → **Mark all as read** |
-| Put a chat in the top-level Pinned list | Chat `...` → **Pin to Pinned list** |
-| Pin it inside its own workspace | Chat `...` → **Pin in workspace** |
-| Send all pins to one place | 🎛️ → **Pin display mode** → `space` / `workspace` |
-| Avoid seeing a pinned chat twice | `...` on Pinned header → **Hide pinned sessions from their workspace** |
-| Arrange chats my own way | **Drag a session row up or down** |
-| Search message bodies, not just titles | Type in 🔍 (`Esc` to exit) |
-| Let the agent handle it | Just ask, e.g. "list the chats I haven't read" |
-
-> 💡 **Tip**: Dragging any row inside the **Pinned** list, a workspace folder, or Single List view automatically switches to manual ordering and remembers it.
-
-## 📌 Dual Pinning & Activity Modes
-
-### Pin Display Modes (`pinMode`)
-
-| Mode | Label | Behavior |
-|---|---|---|
-| **`hybrid`** *(default)* | `Per session` (per-chat Space or Workspace) | Each session can be pinned either into the top-level **Pinned** list or inside its own workspace; quick-pin uses `defaultPinTarget` (`space` by default). |
-| **`space`** | `Pinned list` | All pinned chats appear in the top-level **Pinned** list with `📁 Workspace` badges and custom drag-and-drop ordering. |
-| **`workspace`** | `Inside workspace` | Hides the standalone **Pinned** list and keeps pinned chats at the top of their respective workspace folders. |
-
-### Activity & Attention Indicators
-
-| State | Visual Indicator | Trigger & Clearing Behavior |
-|---|---|---|
-| **Running** | Brand-colored spinner + subagent count | Active main turn or running subagents; prioritized at the top of the **Priority** section. |
-| **Pending Action** | Amber dot + `Approval needed` / `Plan review` / `Waiting answer` pill | Session is waiting on user approval, plan review, or question input; lights up the amber badge on the header bell. |
-| **Unread** | Solid brand-blue dot + `Completed, unread` | Turn finished after the session's last read watermark (or manually marked unread); automatically clears upon opening the chat. |
-| **Scheduled** | Clock indicator (synced with `schedule` catalog) | Session has active scheduled reminders; optionally surfaced inside the **Priority** section. |
-
-How states flow, and when a chat enters **Priority**:
-
-```mermaid
-stateDiagram-v2
-    [*] --> Idle
-    Idle --> Running: new turn starts
-    Running --> Pending: approval / plan review / answer needed
-    Pending --> Running: user responds
-    Running --> Unread: turn ends after read watermark
-    Unread --> Seen: open chat / mark read / mark all read
-    Seen --> Running: another turn starts
-```
-
-> **Running**, **Pending Action**, and **Unread** chats enter the **Priority** cards in real time; **Seen** chats fall back to the date-grouped activity feed below.
-
-## 🤖 Agent Tool (`activity_pins`)
-
-`dsh-session-sidebar` registers a concurrency-safe `activity_pins` tool so agents in your session can inspect background activity and manage sidebar pins directly:
-
-| `action` | Description | Key Optional Parameters |
-|---|---|---|
-| **`list_activity`** | List running status, unread state, and latest assistant snippet across workspaces | — |
-| **`list_pins`** | List all pinned sessions with their effective pin scope (`space` / `workspace`) | — |
-| **`status`** | Read current pin mode, default target, read watermarks, and activity preferences | — |
-| **`pin_space`** / **`pin_workspace`** | Pin a session to the standalone **Pinned** space or inside its workspace | `session_id` |
-| **`unpin`** | Unpin a session (synchronized with `workspaceRegistry`) | `session_id` |
-| **`set_pin_mode`** | Configure global pin display mode and **Pinned** space visibility options | `pin_mode`, `default_pin_target`, `hide_space_pins_in_workspace`, `always_show_pin_space` |
-| **`mark_read`** / **`mark_unread`** | Mark a specific session as read or unread | `session_id` |
-| **`mark_all_read`** | Mark all completed sessions as read and advance the baseline timestamp | — |
-| **`set_activity_prefs`** | Update activity view filters (Priority, pinned/scheduled inclusion, unread only) | `show_priority_section`, `include_pinned_in_priority`, `include_scheduled_in_priority`, `unread_only` |
-
-Just ask in natural language, for example:
-
-- "List the chats that are still running or that I haven't read"
-- "Pin this chat to the Pinned list and hide it from its workspace"
-- "Mark everything as read and switch pin mode to the standalone Pinned list"
-
-## 🛠️ Architecture & Development
-
-In one sentence: **Host projections** incrementally fold per-session turn state → `storageDomain` persists pins and read watermarks → the **Web UI and Agent tool** share a single operation dispatcher (`/dsh-session-sidebar/api` and `activity_pins`), so clicks and model calls never diverge.
-
-| File | Responsibility |
-|---|---|
-| `src/state.js` | Pure, DOM-free state layer: markdown snippet sanitizer, `foldSessionActivity` projection fold, pin/unread reducers |
-| `index.js` | Host entry registering the `dshSessionSidebar` session projection, `storageDomain` store, authenticated `/dsh-session-sidebar/api` route, and `activity_pins` tool |
-| `client.js` | Browser bundle for `sidebar.workspaces` (full & rail modes) and `shell.overlay` (popovers, modals, tooltips, toasts), styled exclusively with `--dsw-*` theme tokens for automatic light/dark adaptation |
-| `cordis.patch.yml` / `locale/*.json` | Profile patch declaration and zh/en UI labels |
-| `test/*.mjs` | Pure state machine, projection fold, and Host integration tests |
-| `docs/*.gif` | README demo animations |
-| `docs/generate_demo_gifs.py` | Generator for the schematic demo animations |
-
-Run syntax checks and unit tests locally:
+For local development, point `link:` at your checkout path (quote it if the path contains spaces or `&`):
 
 ```sh
-# Syntax validation
+dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
+```
+
+## Features & Usage
+
+### Activity View
+
+Click the bell button in the sidebar header or press `⌥⌘U` (macOS) / `Ctrl+Alt+U` (Windows & Linux) to switch to Activity View. Clicking the bell while the sidebar is collapsed to the narrow rail expands it directly into the feed. A blue dot on the bell means a background turn finished since you last opened that chat; an amber dot means a session is waiting on you.
+
+At the top of the view, **Priority** collects chats that are currently running (with active subagent counts), blocked on `Approval needed` / `Plan review` / `Waiting for answer`, or unread since their last completed turn. Opening an unread chat clears its unread dot automatically. From the `...` menu next to `Priority`, you can also pull **Pinned** or **Scheduled tasks** into Priority, filter down to **Unread & running only**, or hit **Mark all as read**.
+
+Below Priority, recent chats across workspaces are grouped by Today, Yesterday, weekday, and date, each showing its workspace name and a two-line preview of the latest assistant reply. If the default shortcut collides with something else, search for `activity view` in DSH Shortcuts to rebind it.
+
+### Pinning
+
+The built-in sidebar only pins sessions inside their own workspace. Click the view settings button in the top-right corner of the sidebar to choose between three pin display modes:
+
+- **Per session** (`hybrid`, default): Each chat's `...` menu offers both **Pin to Pinned list** and **Pin in workspace**, and lets you move between them anytime. Useful when you want cross-project threads at the very top while keeping repo-specific threads inside their folder.
+- **Pinned list** (`space`): Puts all pinned chats into the standalone **Pinned** section above your workspaces, each labeled with its source workspace.
+- **Inside workspace** (`workspace`): Hides the top-level Pinned section and pins chats at the top of their own workspace folder, just like the native sidebar.
+
+In `Per session` mode, pinning a chat to the top Pinned list still leaves it visible in its workspace by default. If you don't want to see it twice, open `...` on the **Pinned** header and turn on **Hide pinned sessions from their workspace**. That same menu also controls the default target for the hover quick-pin button and whether to keep the Pinned header visible when empty.
+
+### Grouping, Ordering & Search
+
+The workspace view can group sessions by **Workspace**, **Workspace tree** (nests child folders under parent workspace paths automatically), or flatten everything into a **Single list**. Dragging a session row up or down inside the Pinned list, a workspace folder, or Single list view switches to manual ordering and remembers the arrangement; you can switch back to **Last updated** anytime from the top-right settings menu.
+
+The search bar filters titles and workspace names immediately, then runs a debounced full-text search across message history (`Esc` clears and closes it). Standard session and workspace actions (rename, fork, mark read/unread, copy Session ID, archive filter, and a built-in folder picker when adding workspaces) are all supported, with a stop confirmation if you archive a chat that is still running.
+
+## Agent Tool (`activity_pins`)
+
+The plugin also registers an `activity_pins` tool backed by the same Host state as the sidebar UI, so you can ask the agent directly instead of clicking through menus:
+
+- "Show me which chats are still running or have unread replies"
+- "Pin this session to the top Pinned list and hide it from its workspace"
+- "Mark all unread sessions as read"
+
+Supported `action` values:
+
+| `action` | Description | Optional parameters |
+|---|---|---|
+| `list_activity` | List running state, unread status, and latest reply snippet across workspaces | — |
+| `list_pins` | List pinned sessions in order with their effective scope (`space` / `workspace`) | — |
+| `status` | Read the current pin mode, quick-pin default, read baseline, and activity filters | — |
+| `pin_space` / `pin_workspace` | Pin a session to the top-level Pinned list or inside its workspace | `session_id` |
+| `unpin` | Unpin a session (kept in sync with `workspaceRegistry`) | `session_id` |
+| `set_pin_mode` | Change global pin display mode and Pinned list options | `pin_mode`, `default_pin_target`, `hide_space_pins_in_workspace`, `always_show_pin_space` |
+| `mark_read` / `mark_unread` | Manually mark a session as read or unread | `session_id` |
+| `mark_all_read` | Mark all unread completed sessions as read | — |
+| `set_activity_prefs` | Update Activity View filter settings | `show_priority_section`, `include_pinned_in_priority`, `include_scheduled_in_priority`, `unread_only` |
+
+## FAQ & Uninstall
+
+**I installed it for Web, why does Desktop still show the default sidebar?**
+
+Web and Desktop profiles are separate; run the install command again with `--profile desktop` (launch Desktop at least once beforehand so its profile exists).
+
+**My pins or read states disappeared after restarting DSH.**
+
+Global pin scopes and read watermarks are stored in the Host `storageDomain` (`dsh-session-sidebar`), falling back to memory only if that domain fails to open. Check that DSH is running under the same profile you installed the plugin into.
+
+**How do I disable or uninstall it?**
+
+Remove `dsh-session-sidebar` from the corresponding profile (or delete the entry added by `cordis.patch.yml`) and refresh or restart DSH to restore the built-in sidebar. Saved pins and read states remain in the Host storage domain if you re-enable the plugin later.
+
+## How It Works & Development
+
+Reading full histories for cold sessions just to compute unread badges would be expensive, so the plugin registers a `ctx.sessionProjections` unit (`dshSessionSidebar`) that incrementally records turn-end timestamps and markdown-stripped reply previews as events arrive. Pin scopes, manual ordering, and read watermarks live in `ctx.storageDomain` and stay synced two-way with native `workspaceRegistry` pins. View preferences live in browser `localStorage`, and folder expansion shares `dsh.workspace.view.v5` with the native sidebar so pinning or reading a chat never collapses open folders.
+
+Repository layout:
+
+- `src/state.js`: DOM-free state layer (projection fold, unread calculation, pin/read reducers).
+- `index.js`: Host plugin entry registering the session projection, `storageDomain` store, `/dsh-session-sidebar/api` endpoint, and `activity_pins` tool.
+- `client.js`: Browser bundle mounted on `sidebar.workspaces` and `shell.overlay`, styled with `--dsw-*` theme variables for light and dark themes.
+- `test/`: Unit tests for state reducers, projections, and client rendering.
+- `docs/generate_demo_gifs.py`: Script that generates the bilingual demo GIFs in `docs/` (requires `pillow`; uses `ffmpeg` if installed for smaller files).
+
+Run syntax checks and tests:
+
+```sh
 npm run check
-
-# Unit & Host integration tests
 npm test
 ```
 
-Regenerate the demo animations (**use a conda-managed Python**, never the system Python):
-
-```sh
-conda create -n dsh-docs python=3.12 pillow
-conda activate dsh-docs
-python docs/generate_demo_gifs.py   # optional: install ffmpeg for smaller GIFs
-```
-
-The script produces `demo-activity.*.gif` and `demo-pins.*.gif` in both languages; overwrite those files directly if you have real screen recordings.
-
-## ❓ Troubleshooting
-
-| Symptom | What to check |
-|---|---|
-| No unread dot on the bell | Unread state compares the projected turn-completion timestamp with the read watermark. Make sure your DSH version supports `ctx.sessionProjections` and the plugin is enabled through `cordis.patch.yml`. Try **Mark as unread** manually to verify the chain. |
-| Pins / read state lost after restart | State lives in Host `storageDomain` (`dsh-session-sidebar`); if that domain fails to open, the plugin falls back to in-memory storage. Verify the install profile matches the running DSH profile. |
-| Installed on Web but missing in Desktop | Profiles are independent — install once more with `--profile desktop`; launch Desktop once first to initialize its profile. |
-| The same chat appears in Pinned and its workspace | Expected in `hybrid` mode. Enable **Hide pinned sessions from their workspace** on the Pinned header menu, or switch to `space` mode. |
-| Shortcut conflicts with another plugin | Rebind it in DSH Shortcuts by searching `activity view`. |
-| Want real recordings or different demo labels | Replace the matching GIFs under `docs/`, or edit the labels in `docs/generate_demo_gifs.py` and rerun it. |
-
-## 🗑️ Disable & Uninstall
-
-Remove `dsh-session-sidebar` from the plugin list of the corresponding profile (or delete the plugin entry injected by `cordis.patch.yml` from that profile's config), then restart DSH to restore the native sidebar. Handle Web and Desktop profiles separately; persisted pins and read watermarks stay in the Host storage domain and are reused when the plugin is enabled again.
-
-## 📄 License
+## License
 
 MIT © [Quentin Crane](https://github.com/QuentinCrane)
