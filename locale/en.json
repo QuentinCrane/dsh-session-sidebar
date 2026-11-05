@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Sidebar",
+    "description": "Codex-style session sidebar for DSH: an inbox-style Activity View that triages running, awaiting-approval, and unread chats in real time; a standalone Pinned space plus in-workspace pinning, workspace tree grouping, drag-and-drop ordering, and full-text session search across workspaces."
+  }
+}

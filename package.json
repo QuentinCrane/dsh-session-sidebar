@@ -1,0 +1,89 @@
+{
+  "name": "dsh-session-sidebar",
+  "version": "0.1.0",
+  "description": "Codex-style session sidebar for DeepSeek Harness (DSH): an inbox-style Activity View that triages running, pending, and unread chats; dual pinning (standalone Pinned space or in-workspace) with source workspace badges, workspace tree grouping, drag-and-drop ordering, and full-text session search for DSH Web & Desktop.",
+  "type": "module",
+  "main": "./index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./src/*": "./src/*"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "README.md",
+    "README.en.md",
+    "docs/*.gif",
+    "docs/generate_demo_gifs.py"
+  ],
+  "scripts": {
+    "test": "node --test test/state.test.mjs test/client.render.test.mjs",
+    "test:state": "node --test test/state.test.mjs",
+    "test:client": "node --test test/client.render.test.mjs",
+    "check": "node --check index.js client.js src/state.js"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.11",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "codex",
+    "codex-sidebar",
+    "sidebar",
+    "inbox",
+    "triage",
+    "activity",
+    "unread",
+    "notification",
+    "pins",
+    "workspace",
+    "workspace-tree",
+    "session-manager",
+    "search",
+    "侧边栏",
+    "会话侧边栏",
+    "置顶",
+    "未读",
+    "活动视图",
+    "工作区"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="actpins_bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#EEF2FF"/>
+      <stop offset="1" stop-color="#E0E7FF"/>
+    </linearGradient>
+    <linearGradient id="actpins_accent" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5B6CF9"/>
+      <stop offset="1" stop-color="#4353E8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#actpins_bg)" stroke="#C7D2FE" stroke-width="1.5"/>
+  <!-- Sidebar card lines -->
+  <rect x="13" y="16" width="23" height="8" rx="4" fill="#FFFFFF" stroke="#A5B4FC" stroke-width="1.5"/>
+  <circle cx="17.5" cy="20" r="2" fill="#4F46E5"/>
+  <rect x="22" y="18.8" width="10.5" height="2.4" rx="1.2" fill="#4338CA"/>
+  <rect x="13" y="28.5" width="26" height="4" rx="2" fill="#A5B4FC" opacity="0.7"/>
+  <rect x="13" y="36" width="21" height="4" rx="2" fill="#A5B4FC" opacity="0.55"/>
+  <rect x="13" y="43.5" width="24" height="4" rx="2" fill="#A5B4FC" opacity="0.4"/>
+  <!-- Activity Bell + Pin badge -->
+  <g transform="translate(33, 27)">
+    <rect x="0" y="0" width="22" height="22" rx="7" fill="url(#actpins_accent)"/>
+    <path d="M11 4.8C8.68 4.8 6.8 6.68 6.8 9v2.7c0 .7-.28 1.38-.78 1.88l-.62.62h11.2l-.62-.62a2.66 2.66 0 0 1-.78-1.88V9c0-2.32-1.88-4.2-4.2-4.2Z" stroke="#FFFFFF" stroke-width="1.65" stroke-linejoin="round"/>
+    <path d="M9.4 16.2a1.8 1.8 0 0 0 3.2 0" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round"/>
+    <circle cx="17.5" cy="4.5" r="3.2" fill="#F97316" stroke="#FFFFFF" stroke-width="1.4"/>
+  </g>
+</svg>
