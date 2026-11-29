@@ -32,7 +32,7 @@
     "test": "node --test test/state.test.mjs test/client.render.test.mjs",
     "test:state": "node --test test/state.test.mjs",
     "test:client": "node --test test/client.render.test.mjs",
-    "check": "node --check index.js client.js src/state.js"
+    "check": "node --check index.js && node --check client.js && node --check src/state.js"
   },
   "devDependencies": {
     "linkedom": "^0.18.11",
@@ -64,13 +64,15 @@
     "工作区"
   ],
   "license": "MIT",
+  "engines": {
+    "dsh": "^0.2.2-rc.5 || ^0.2.3-alpha.3"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-api-remote-access",
         "@deepseek-ai/dsh-api-remotes",
@@ -84,6 +86,7 @@
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }

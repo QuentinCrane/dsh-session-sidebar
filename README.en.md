@@ -46,11 +46,11 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 
 ### Activity View
 
-Click the bell button in the sidebar header or press `⌥⌘U` (macOS) / `Ctrl+Alt+U` (Windows & Linux) to switch to Activity View. Clicking the bell while the sidebar is collapsed to the narrow rail expands it directly into the feed. A blue dot on the bell means a background turn finished since you last opened that chat; an amber dot means a session is waiting on you.
+Switch between **Sessions** and **Activity** at the top of the sidebar. The Activity shortcut is `⌥⌘U` on macOS and `Ctrl+Alt+U` on Windows and Linux Desktop. The activity count shows how many sessions need attention. Filter the feed by **Needs input**, **Running**, or **Unread**.
 
 At the top of the view, **Priority** collects chats that are currently running (with active subagent counts), blocked on `Approval needed` / `Plan review` / `Waiting for answer`, or unread since their last completed turn. Opening an unread chat clears its unread dot automatically. From the `...` menu next to `Priority`, you can also pull **Pinned** or **Scheduled tasks** into Priority, filter down to **Unread & running only**, or hit **Mark all as read**.
 
-Below Priority, recent chats across workspaces are grouped by Today, Yesterday, weekday, and date, each showing its workspace name and a two-line preview of the latest assistant reply. If the default shortcut collides with something else, search for `activity view` in DSH Shortcuts to rebind it.
+Below Priority, recent chats across workspaces are grouped by date. Each row shows its workspace, update time, and a two-line reply preview. **Show more activity** loads older entries. If the default shortcut collides with something else, search for `activity view` in DSH Shortcuts to rebind it.
 
 ### Pinning
 
@@ -60,13 +60,26 @@ The built-in sidebar only pins sessions inside their own workspace. Click the vi
 - **Pinned list** (`space`): Puts all pinned chats into the standalone **Pinned** section above your workspaces, each labeled with its source workspace.
 - **Inside workspace** (`workspace`): Hides the top-level Pinned section and pins chats at the top of their own workspace folder, just like the native sidebar.
 
-In `Per session` mode, pinning a chat to the top Pinned list still leaves it visible in its workspace by default. If you don't want to see it twice, open `...` on the **Pinned** header and turn on **Hide pinned sessions from their workspace**. That same menu also controls the default target for the hover quick-pin button and whether to keep the Pinned header visible when empty.
+In `Per session` mode, a chat moved to Pinned is hidden from its workspace list by default. Use the **Pinned** menu to show it in both places, choose the quick pin destination, or control the empty heading. Press `⌥⌘P` or `Ctrl+Alt+P` to toggle the current session pin.
 
 ### Grouping, Ordering & Search
 
 The workspace view can group sessions by **Workspace**, **Workspace tree** (nests child folders under parent workspace paths automatically), or flatten everything into a **Single list**. Dragging a session row up or down inside the Pinned list, a workspace folder, or Single list view switches to manual ordering and remembers the arrangement; you can switch back to **Last updated** anytime from the top-right settings menu.
 
-The search bar filters titles and workspace names immediately, then runs a debounced full-text search across message history (`Esc` clears and closes it). Standard session and workspace actions (rename, fork, mark read/unread, copy Session ID, archive filter, and a built-in folder picker when adding workspaces) are all supported, with a stop confirmation if you archive a chat that is still running.
+Search filters titles and workspace names immediately. Open it with `⌘⇧K` or `Ctrl+Shift+K`, move through results with the arrow keys, open with `Enter`, and close with `Esc`. Full-text results require the DSH `session-query-sqlite` index with `openAt: first-search` or `startup`. Standard session and workspace actions (rename, fork, mark read/unread, copy Session ID, archive filter, and a built-in folder picker when adding workspaces) are all supported, with a stop confirmation if you archive a chat that is still running.
+
+### Accent color & appearance
+
+The accent lives in **DSH Settings → General → Sidebar accent**, the same card that holds Appearance and font size: keep it on **Follow DSH**, pick one of 14 presets, open the system color picker, or type a hex value.
+
+The full customization set lives in the plugin's own settings — reachable from the sidebar's `⋯` (labelled "View, pin & appearance"), the activity view's `⋯`, or the "More appearance settings…" link under the DSH Settings row. There you can change:
+
+- **Palettes**: Classic / Muted / Vivid / Neutral, plus the system picker and a hex field;
+- **State colors**: unread, pinned, running and pending can each have their own color — leave one on **Auto** to follow the accent;
+- **Details**: accent strength (soft / standard / strong), row density (compact / standard / comfortable), and whether Priority cards get tinted;
+- **Advanced**: write `--dshAp-*` variables directly (one per line), e.g. `--dshAp-tint-border: 40%;`. Lines outside the namespace are reported instead of applied.
+
+Every color is scoped to the sidebar (the plugin's `--dshAp-*` variables) and never recolors the rest of the DSH interface.
 
 ## Agent Tool (`activity_pins`)
 
@@ -89,6 +102,7 @@ Supported `action` values:
 | `mark_read` / `mark_unread` | Manually mark a session as read or unread | `session_id` |
 | `mark_all_read` | Mark all unread completed sessions as read | — |
 | `set_activity_prefs` | Update Activity View filter settings | `show_priority_section`, `include_pinned_in_priority`, `include_scheduled_in_priority`, `unread_only` |
+| `set_appearance` | Change the sidebar look: accent, state colors, strength, density, custom variables | `accent`, `appearance` |
 
 ## FAQ & Uninstall
 
@@ -98,7 +112,7 @@ Web and Desktop profiles are separate; run the install command again with `--pro
 
 **My pins or read states disappeared after restarting DSH.**
 
-Global pin scopes and read watermarks are stored in the Host `storageDomain` (`dsh-session-sidebar`), falling back to memory only if that domain fails to open. Check that DSH is running under the same profile you installed the plugin into.
+Global pin scopes and read watermarks are stored in the Host `storageDomain` (`dsh_session_sidebar`). Changes return an error if the domain is unavailable, so temporary state is not mistaken for saved data. Check that DSH is running under the same profile you installed the plugin into.
 
 **How do I disable or uninstall it?**
 
@@ -112,7 +126,7 @@ Repository layout:
 
 - `src/state.js`: DOM-free state layer (projection fold, unread calculation, pin/read reducers).
 - `index.js`: Host plugin entry registering the session projection, `storageDomain` store, `/dsh-session-sidebar/api` endpoint, and `activity_pins` tool.
-- `client.js`: Browser bundle mounted on `sidebar.workspaces` and `shell.overlay`, styled with `--dsw-*` theme variables for light and dark themes.
+- `client.js`: Browser bundle mounted on `sidebar.workspaces`, `shell.overlay`, and the `settings.general.item` slot, styled with `--dsw-*` theme variables for light and dark themes.
 - `test/`: Unit tests for state reducers, projections, and client rendering.
 - `docs/generate_demo_gifs.py`: Script that generates the bilingual demo GIFs in `docs/` (requires `pillow`; uses `ffmpeg` if installed for smaller files).
 

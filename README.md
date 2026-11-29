@@ -18,7 +18,7 @@
 ![会话侧边栏全功能演示](./docs/sidebar-demo.gif)
 
 - **置顶与拖拽排序**：常用会话既可以留在原工作区里置顶，也可以拎到顶部的独立「置顶区」（自动附带 `📁 来源工作区` 徽章）；可在菜单中切换 `按会话选择` / `独立置顶区` / `工作区内置顶`，按住会话行上下拖动即可调整顺序。
-- **活动视图与优先级聚合**：点侧栏顶部的铃铛（或按 `⌥⌘U` / `Ctrl+Alt+U`）切过去，正在跑（带转圈与并发计数）、等审批、以及刚跑完还没看的会话都会收在最上面的「优先级」里，看完可以一键全部标为已读。
+- **活动视图与优先级聚合**：点侧栏顶部的「活动」（或按 `⌥⌘U` / `Ctrl+Alt+U`）切过去，正在跑（带转圈与并发计数）、等审批、以及刚跑完还没看的会话都会收在最上面的「优先级」里，看完可以一键全部标为已读。
 
 ## 安装
 
@@ -46,11 +46,11 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 
 ### 活动视图
 
-点侧栏顶部的铃铛按钮，或按 `⌥⌘U`（macOS）/ `Ctrl+Alt+U`（Windows、Linux）就能切换到活动视图；侧边栏收起成窄栏时点铃铛也会直接展开。后台有跑完还没看的会话时铃铛会亮蓝点，有会话卡住等你操作时亮黄点。
+用侧栏顶部的「会话」和「活动」切换视图，也可按 `⌥⌘U`（macOS）或 `Ctrl+Alt+U`（Windows、Linux Desktop）。活动入口显示需要关注的会话数。打开活动后可按「待处理」「运行中」或「未读」筛选。
 
 视图最上面的「优先级」区域会集中列出正在运行的会话（带子任务并发数）、卡在 `待审批` / `计划待审` / `待回答` 等你处理的会话，以及跑完还没点开过的未读会话（点开看一眼就会自动消掉未读）。点「优先级」右侧的 `...` 还能把已置顶或带定时任务的会话也放进来，或者开启「仅未读与运行中」、一键「全部标为已读」。
 
-「优先级」下面按今天、昨天、星期几和具体日期排列各工作区的最近对话，每条都会带上所属工作区名称和两行最新回复预览。如果默认快捷键跟别的插件冲突，可以在 DSH 快捷键设置里搜「活动视图」改掉。
+「优先级」以下按日期排列各工作区的最近对话。每条保留工作区名称、更新时间和两行回复预览，旧记录通过「显示更多活动」加载。如果默认快捷键跟别的插件冲突，可以在 DSH 快捷键设置里搜「活动视图」改掉。
 
 ### 会话置顶
 
@@ -60,13 +60,26 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 - **独立置顶区**（`space`）：所有置顶统一收进工作区列表上方的「置顶区」，每条后面都会标出来自哪个工作区。
 - **工作区内置顶**（`workspace`）：隐藏顶部置顶区，跟原生侧边栏一样只固定在各自工作区最上面。
 
-在默认的「按会话选择」模式下，把会话放到顶部置顶区后，原工作区里默认还会保留它。不想两边重复看到的话，点「置顶区」右侧的 `...` 勾上「置顶后从原工作区隐藏」就行；同一个菜单里还能改悬停图钉的默认置顶位置，以及没有置顶时是否保留空的置顶区标题。
+在默认的「按会话选择」模式下，置顶区会话从原工作区列表隐藏。可在「置顶区」的 `…` 菜单关闭这一选项，同时调整快捷置顶位置和空置顶区显示。用 `⌥⌘P` 或 `Ctrl+Alt+P` 可切换当前会话的置顶状态。
 
 ### 分组、排序与搜索
 
 常规侧边栏支持**按工作区**、**按工作区树**（根据目录路径自动把子目录缩进到父工作区下面）和**单列表**三种视图。在置顶区、工作区内部或单列表里，直接按住会话行上下拖动就能切到手动排序并记住顺序，随时也能在右上角设置里切回按最近更新排序。
 
-顶部的搜索框除了即时过滤会话标题和工作区名，停顿一下还会全文搜索历史聊天内容（按 `Esc` 清空退出）。其余常用的会话与工作区操作（重命名、分叉会话、手动标为已读/未读、复制 Session ID、归档筛选、新建工作区时的目录选择弹窗）也都完整保留；归档正在运行的会话前会先弹窗确认停止。
+顶部搜索即时过滤会话标题和工作区名。可用 `⌘⇧K` 或 `Ctrl+Shift+K` 打开搜索，按方向键选取结果，按 `Enter` 打开，按 `Esc` 退出。正文搜索使用 DSH 的会话索引。部署启用 `session-query-sqlite` 的 `openAt: first-search` 或 `startup` 后才会返回正文命中。其余常用的会话与工作区操作（重命名、分叉会话、手动标为已读/未读、复制 Session ID、归档筛选、新建工作区时的目录选择弹窗）也都完整保留；归档正在运行的会话前会先弹窗确认停止。
+
+### 主题色与外观
+
+强调色在 **DSH 设置 → 通用 → 侧栏主题色** 里改（和「外观」「字号」同一块）：默认跟随 DSH 品牌色，也可以从 14 个预设里挑一个，或者点彩色圆点用系统取色器、直接填色号。
+
+更完整的自定义在插件自己的设置里，入口有三个：侧栏右上角的 `⋯`（悬停提示「视图、置顶与外观设置」）第一项、活动视图右上角的 `⋯`、以及 DSH 设置 → 通用那行底部的「更多配色设置…」。面板里可以调：
+
+- **调色板**：经典 / 柔和 / 高饱和 / 中性四套预设，配合系统取色器和色号输入；
+- **状态色**：未读提醒、置顶高亮、运行中、待处理分别配色，留「自动」就跟随主题色；
+- **外观细节**：强调色浓度（柔和 / 标准 / 浓郁）、行高密度（紧凑 / 标准 / 舒适）、优先级卡片是否上色；
+- **高级自定义**：直接写 `--dshAp-*` 变量（一行一个），比如 `--dshAp-tint-border: 40%;`，应用前会提示哪几行没生效。
+
+所有颜色都只作用在侧边栏这一块（插件的 `--dshAp-*` 变量），不会把整个 DSH 界面一起染色。
 
 ## Agent 工具（`activity_pins`）
 
@@ -89,6 +102,7 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 | `mark_read` / `mark_unread` | 手动把某条会话标为已读或未读 | `session_id` |
 | `mark_all_read` | 把当前所有未读会话全部标为已读 | — |
 | `set_activity_prefs` | 修改活动视图筛选偏好 | `show_priority_section`, `include_pinned_in_priority`, `include_scheduled_in_priority`, `unread_only` |
+| `set_appearance` | 改侧栏外观：主题色、状态色、浓度、行高密度、自定义变量 | `accent`, `appearance` |
 
 ## 常见问题与卸载
 
@@ -98,7 +112,7 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 
 **重启 DSH 之后置顶或已读状态丢了？**
 
-状态默认存在 Host 的 `storageDomain`（`dsh-session-sidebar`）里，只有存储域打开失败时才会退回内存模式。请检查当前运行的 DSH profile 和安装插件时指定的是否一致。
+状态保存在 Host 的 `storageDomain`（`dsh_session_sidebar`）里。存储域不可用时，修改操作会返回错误，避免把仅存在内存中的状态误认为已保存。请检查当前运行的 DSH profile 和安装插件时指定的是否一致。
 
 **怎么停用或卸载？**
 
@@ -106,13 +120,13 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 
 ## 实现与本地开发
 
-为了算未读状态去把所有历史会话全读一遍太重了，所以插件通过 `ctx.sessionProjections`（`dshSessionSidebar`）在回合推进时增量记录结束时间和清洗过 Markdown 的最新回复摘要。置顶位置、手动排序和已读时间戳保存在 Host 的 `storageDomain` 里，并与原生的 `workspaceRegistry` 置顶双向同步；前端的视图偏好存在浏览器 `localStorage` 中，目录展开状态则直接与原生侧栏共用 `dsh.workspace.view.v5`，切换置顶或已读时不会把已展开的文件夹收起。
+为了算未读状态去把所有历史会话全读一遍太重了，所以插件通过 `ctx.sessionProjections`（`dshSessionSidebar`）在回合推进时增量记录结束时间和最新回复摘要。浏览器只合并当前需要展示的快照和待确认操作。置顶位置、手动排序和已读时间戳保存在 Host 的 `storageDomain` 里，并与原生的 `workspaceRegistry` 置顶双向同步；前端的视图偏好存在浏览器 `localStorage` 中，目录展开状态则直接与原生侧栏共用 `dsh.workspace.view.v5`，切换置顶或已读时不会把已展开的文件夹收起。
 
 目录结构：
 
 - `src/state.js`：不依赖 DOM 和网络的纯状态逻辑（投影折叠、未读判定、置顶 reducer）。
 - `index.js`：Host 入口，注册会话投影、`storageDomain` 存储、`/dsh-session-sidebar/api` 接口和 `activity_pins` 工具。
-- `client.js`：浏览器端界面，挂载 `sidebar.workspaces` 与 `shell.overlay` 插槽，使用 `--dsw-*` 主题变量适配亮暗色。
+- `client.js`：浏览器端界面，挂载 `sidebar.workspaces`、`shell.overlay` 与设置页的 `settings.general.item` 插槽，使用 `--dsw-*` 主题变量适配亮暗色。
 - `test/`：状态逻辑与客户端渲染单测。
 - `docs/generate_demo_gifs.py`：生成 `docs/` 下中英文演示图的脚本（依赖 `pillow`，装有 `ffmpeg` 时体积更小）。
 
@@ -122,6 +136,8 @@ dsh plugin --profile <profile> add "link:/path/to/dsh-session-sidebar"
 npm run check
 npm test
 ```
+
+DSH 的安装、插槽和全文索引契约见 [官方插件开发指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/preset/agent-preset/skills/dsh-doc/references/plugin-development.md) 和 [会话全文索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/session-query/session-query-sqlite/README.zh.md)。
 
 ## License
 

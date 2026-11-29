@@ -28,6 +28,13 @@ window.__ModuleLoader__.load({
   id: 'dsh-session-sidebar',
   factory(require) {
     const React = require('react')
+    // DSH exposes its UI primitives as a platform module. Keep the sidebar
+    // usable on compatible hosts that do not provide this optional module.
+    let primitives = {}
+    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives') ?? {} } catch (_err) {}
+    const NativeButton = primitives.Button
+    const NativeTooltip = primitives.Tooltip
+    const NativeSearchIcon = primitives.IconSearchOutlineRegular
     const {
       createElement: h,
       Fragment,
@@ -48,18 +55,118 @@ window.__ModuleLoader__.load({
     const API_URL = '/dsh-session-sidebar/api'
     const DSH_NATIVE_VIEW_KEY = 'dsh.workspace.view.v5'
     const VIEW_STORAGE_KEY = 'dsh-session-sidebar:view:v2'
-    const CACHE_STORAGE_KEY = 'dsh-session-sidebar:host-cache:v1'
     const FLAT_ORDER_KEY = '__flat_session_order__'
     const SESSION_WATERMARK_BASE = 5
     const SESSION_WATERMARK_AUTO_MAX = 50
     const SEARCH_DEBOUNCE_MS = 250
     const SEARCH_MAX_CHARS = 500
+    const ACTIVITY_PAGE_SIZE = 40
+    const FLAT_PAGE_SIZE = 40
+    const HOST_SYNC_INTERVAL_MS = 10000
+    const HOST_READ_TIMEOUT_MS = 8000
+    const EMPTY_LIST = { ids: [], byId: {}, projectionsBySession: {} }
+    const EMPTY_ITEMS = []
+    const EMPTY_STATUS = new Map()
 
     // Mirrors DSH's motion tokens: --ds-transition-duration(-fast) and
     // --ds-ease-in-out. CSS reads the vars; the Web Animations API needs literals.
     const ROW_FADE_MS = 100
     const ROW_GLIDE_MS = 200
     const ROW_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)'
+
+    // Sidebar appearance. The plugin paints with `var(--dshAp-*, <DSH token>)`,
+    // so empty settings keep every highlight on DSH's own tokens and only
+    // user-picked hex values override them — the rest of the shell never repaints.
+    const ACCENT_VAR = '--dshAp-accent'
+    const ACCENT_CONTRAST_VAR = '--dshAp-accent-contrast'
+    const APPEARANCE_COLOR_KEYS = ['accent', 'unread', 'pinned', 'running', 'pending']
+    const APPEARANCE_VARS = {
+      accent: '--dshAp-accent',
+      unread: '--dshAp-unread',
+      pinned: '--dshAp-pinned',
+      running: '--dshAp-running',
+      pending: '--dshAp-pending',
+    }
+    const APPEARANCE_INTENSITIES = ['soft', 'standard', 'strong']
+    const APPEARANCE_DENSITIES = ['compact', 'standard', 'comfortable']
+    const CUSTOM_VAR_NAME = /^--dshap-[a-z0-9-]+$/i
+    const DEFAULT_APPEARANCE = {
+      accent: '',
+      unread: '',
+      pinned: '',
+      running: '',
+      pending: '',
+      intensity: 'standard',
+      tintPriority: true,
+      density: 'standard',
+      cssVars: '',
+    }
+    const ACCENT_PRESETS = [
+      { hex: '#2F6FEB', labelKey: 'appearance.accent.blue' },
+      { hex: '#4F46E5', labelKey: 'appearance.accent.indigo' },
+      { hex: '#7C3AED', labelKey: 'appearance.accent.violet' },
+      { hex: '#A855F7', labelKey: 'appearance.accent.purple' },
+      { hex: '#D6409F', labelKey: 'appearance.accent.magenta' },
+      { hex: '#E5484D', labelKey: 'appearance.accent.red' },
+      { hex: '#D9822B', labelKey: 'appearance.accent.orange' },
+      { hex: '#C99A2E', labelKey: 'appearance.accent.gold' },
+      { hex: '#6E9F2E', labelKey: 'appearance.accent.olive' },
+      { hex: '#2E9E5B', labelKey: 'appearance.accent.green' },
+      { hex: '#0E9F9F', labelKey: 'appearance.accent.teal' },
+      { hex: '#0E9BC0', labelKey: 'appearance.accent.cyan' },
+      { hex: '#64748B', labelKey: 'appearance.accent.slate' },
+      { hex: '#6B4F3B', labelKey: 'appearance.accent.brown' },
+    ]
+
+    // Swatch sets for the appearance panel. The first set is also what the DSH
+    // General row offers, so both surfaces show the same "classic" palette.
+    const ACCENT_PALETTES = [
+      { id: 'classic', labelKey: 'appearance.palette.classic', colors: ACCENT_PRESETS.map((preset) => preset.hex) },
+      {
+        id: 'muted',
+        labelKey: 'appearance.palette.muted',
+        colors: ['#7C8BA1', '#8C7B9E', '#A08A79', '#7E9B86', '#6F9AA8', '#A98A8A', '#9A9A72', '#8A8F99'],
+      },
+      {
+        id: 'vivid',
+        labelKey: 'appearance.palette.vivid',
+        colors: ['#1D6BFF', '#6A2BFF', '#C81EFF', '#FF2D78', '#FF3B30', '#FF8A00', '#B5D400', '#00C26E'],
+      },
+      {
+        id: 'neutral',
+        labelKey: 'appearance.palette.neutral',
+        colors: ['#2B2F36', '#454B54', '#5F6772', '#7A828D', '#98A1AC', '#B7BEC7'],
+      },
+    ]
+
+    /** Normalize user input to `#RRGGBB`, or `''` when it is not a hex color. */
+    function normalizeAccent(value) {
+      if (typeof value !== 'string') return ''
+      const trimmed = value.trim()
+      if (trimmed === '') return ''
+      const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+      if (/^#[0-9a-fA-F]{6}$/.test(withHash)) return withHash.toUpperCase()
+      if (/^#[0-9a-fA-F]{3}$/.test(withHash)) {
+        const [r, g, b] = withHash.slice(1)
+        return `#${r}${r}${g}${g}${b}${b}`.toUpperCase()
+      }
+      return ''
+    }
+
+    /**
+     * WCAG relative luminance of a `#RRGGBB` color, used to pick readable text
+     * on solid accent fills (a light accent on white text would vanish).
+     */
+    function accentContrast(hex) {
+      const value = normalizeAccent(hex)
+      if (value === '') return 'var(--dsw-alias-bg-base)'
+      const channel = (start) => {
+        const c = parseInt(value.slice(start, start + 2), 16) / 255
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      }
+      const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+      return luminance > 0.55 ? '#1B1B1F' : '#FFFFFF'
+    }
 
     // -------------------------------------------------------------------------
     // Bilingual Dictionaries
@@ -69,6 +176,18 @@ window.__ModuleLoader__.load({
       'section.projects': '项目',
       'section.sessions': '会话',
       'section.activity': '活动',
+      'nav.sidebar': '会话侧栏视图',
+      'nav.sessions': '会话',
+      'nav.activity': '活动',
+      'nav.togglePin': '置顶或取消置顶当前会话',
+      'activity.filter': '筛选会话活动',
+      'activity.filter.all': '全部',
+      'activity.filter.pending': '待处理',
+      'activity.filter.running': '运行中',
+      'activity.filter.unread': '未读',
+      'activity.filter.empty': '此筛选下没有会话',
+      'activity.more': '显示更多活动',
+      'search.unavailable': '暂时无法搜索会话内容',
       'section.pinnedSpace': '置顶区',
       'section.priority': '优先级',
       'section.ungrouped': '未分组',
@@ -101,6 +220,59 @@ window.__ModuleLoader__.load({
       'pinDefault.workspace': '工作区内',
       'pinOption.hideInWorkspace': '置顶后从原工作区隐藏',
       'pinOption.alwaysShowSpace': '没有置顶时仍显示置顶区',
+      'appearance.accent.title': '侧栏主题色',
+      'appearance.accent.description': '用于活动视图、置顶与未读高亮。默认跟随 DSH 品牌色，也可以直接填色号。',
+      'appearance.accent.follow': '跟随 DSH',
+      'appearance.accent.custom': '自定义颜色',
+      'appearance.accent.hex': '色号',
+      'appearance.accent.invalid': '请输入 #RGB 或 #RRGGBB 形式的色号',
+      'appearance.more': '更多配色设置…',
+      'appearance.accent.blue': '蓝色',
+      'appearance.accent.indigo': '靛蓝',
+      'appearance.accent.violet': '紫罗兰',
+      'appearance.accent.purple': '亮紫',
+      'appearance.accent.magenta': '品红',
+      'appearance.accent.red': '红色',
+      'appearance.accent.orange': '橙色',
+      'appearance.accent.gold': '金色',
+      'appearance.accent.olive': '橄榄绿',
+      'appearance.accent.green': '绿色',
+      'appearance.accent.teal': '青色',
+      'appearance.accent.cyan': '天蓝',
+      'appearance.accent.slate': '石板灰',
+      'appearance.accent.brown': '棕色',
+      'appearance.title': '外观与配色',
+      'menu.appearance': '外观与配色…',
+      'appearance.section.accent': '主题色',
+      'appearance.section.states': '状态色',
+      'appearance.section.details': '外观细节',
+      'appearance.section.advanced': '高级自定义',
+      'appearance.palette.classic': '经典',
+      'appearance.palette.muted': '柔和',
+      'appearance.palette.vivid': '高饱和',
+      'appearance.palette.neutral': '中性',
+      'appearance.preset': '颜色',
+      'appearance.state.unread': '未读提醒',
+      'appearance.state.pinned': '置顶高亮',
+      'appearance.state.running': '运行中',
+      'appearance.state.pending': '待处理',
+      'appearance.state.auto': '自动',
+      'appearance.states.hint': '不选「自动」时各用各的颜色：未读点、置顶图标、运行中转圈、待处理提醒。',
+      'appearance.detail.intensity': '强调色浓度',
+      'appearance.detail.density': '行高密度',
+      'appearance.detail.tintPriority': '优先级卡片上色',
+      'appearance.intensity.soft': '柔和',
+      'appearance.intensity.standard': '标准',
+      'appearance.intensity.strong': '浓郁',
+      'appearance.density.compact': '紧凑',
+      'appearance.density.standard': '标准',
+      'appearance.density.comfortable': '舒适',
+      'appearance.advanced.hint': '一行一个自定义属性，只接受 --dshAp- 开头的变量。比如：--dshAp-accent: #7C3AED;',
+      'appearance.advanced.apply': '应用',
+      'appearance.advanced.clear': '清空',
+      'appearance.advanced.applied': '已生效 {n} 个变量',
+      'appearance.advanced.invalid': '这些内容没有生效：{list}',
+      'appearance.done': '完成',
       'menu.pinToSpace': '置顶到置顶区',
       'menu.unpinFromSpace': '从置顶区移除',
       'menu.moveToSpace': '移到置顶区',
@@ -121,7 +293,7 @@ window.__ModuleLoader__.load({
       'action.unpin': '取消置顶',
       'action.archive': '归档会话',
       'action.unarchive': '取消归档',
-      'viewOptions.label': '视图与置顶设置',
+      'viewOptions.label': '视图、置顶与外观设置',
       'groupBy.label': '分组方式',
       'groupBy.workspace': '按工作区',
       'groupBy.workspaceTree': '按工作区树',
@@ -141,6 +313,7 @@ window.__ModuleLoader__.load({
       'search.hasMore': '仅显示前 {n} 条结果',
       'sessions.expandCount': '再显示 {n} 条',
       'sessions.collapse': '收起',
+      'sessions.more': '显示更多会话',
       'empty.workspace': '此工作区暂无会话',
       'empty.none': '暂无会话',
       'empty.noneArchived': '暂无已归档会话',
@@ -196,6 +369,18 @@ window.__ModuleLoader__.load({
       'section.projects': 'Projects',
       'section.sessions': 'Sessions',
       'section.activity': 'Activity',
+      'nav.sidebar': 'Session sidebar views',
+      'nav.sessions': 'Sessions',
+      'nav.activity': 'Activity',
+      'nav.togglePin': 'Pin or unpin the current session',
+      'activity.filter': 'Filter session activity',
+      'activity.filter.all': 'All',
+      'activity.filter.pending': 'Needs input',
+      'activity.filter.running': 'Running',
+      'activity.filter.unread': 'Unread',
+      'activity.filter.empty': 'No sessions match this filter',
+      'activity.more': 'Show more activity',
+      'search.unavailable': 'Conversation content search is unavailable',
       'section.pinnedSpace': 'Pinned',
       'section.priority': 'Priority',
       'section.ungrouped': 'Ungrouped',
@@ -228,6 +413,59 @@ window.__ModuleLoader__.load({
       'pinDefault.workspace': 'Inside workspace',
       'pinOption.hideInWorkspace': 'Hide pinned sessions from their workspace',
       'pinOption.alwaysShowSpace': 'Show the Pinned list when empty',
+      'appearance.accent.title': 'Sidebar accent',
+      'appearance.accent.description': 'Used by the activity view, pins and unread highlights. Follow the DSH brand color, or enter a hex value.',
+      'appearance.accent.follow': 'Follow DSH',
+      'appearance.accent.custom': 'Custom color',
+      'appearance.accent.hex': 'Hex color',
+      'appearance.accent.invalid': 'Enter a #RGB or #RRGGBB hex color',
+      'appearance.more': 'More appearance settings…',
+      'appearance.accent.blue': 'Blue',
+      'appearance.accent.indigo': 'Indigo',
+      'appearance.accent.violet': 'Violet',
+      'appearance.accent.purple': 'Purple',
+      'appearance.accent.magenta': 'Magenta',
+      'appearance.accent.red': 'Red',
+      'appearance.accent.orange': 'Orange',
+      'appearance.accent.gold': 'Gold',
+      'appearance.accent.olive': 'Olive',
+      'appearance.accent.green': 'Green',
+      'appearance.accent.teal': 'Teal',
+      'appearance.accent.cyan': 'Cyan',
+      'appearance.accent.slate': 'Slate',
+      'appearance.accent.brown': 'Brown',
+      'appearance.title': 'Appearance',
+      'menu.appearance': 'Appearance & colors…',
+      'appearance.section.accent': 'Accent',
+      'appearance.section.states': 'State colors',
+      'appearance.section.details': 'Details',
+      'appearance.section.advanced': 'Advanced',
+      'appearance.palette.classic': 'Classic',
+      'appearance.palette.muted': 'Muted',
+      'appearance.palette.vivid': 'Vivid',
+      'appearance.palette.neutral': 'Neutral',
+      'appearance.preset': 'Color',
+      'appearance.state.unread': 'Unread',
+      'appearance.state.pinned': 'Pinned',
+      'appearance.state.running': 'Running',
+      'appearance.state.pending': 'Needs attention',
+      'appearance.state.auto': 'Auto',
+      'appearance.states.hint': 'Leave a state on Auto to follow the accent, or give unread, pinned, running and pending their own colors.',
+      'appearance.detail.intensity': 'Accent strength',
+      'appearance.detail.density': 'Row density',
+      'appearance.detail.tintPriority': 'Tint Priority cards',
+      'appearance.intensity.soft': 'Soft',
+      'appearance.intensity.standard': 'Standard',
+      'appearance.intensity.strong': 'Strong',
+      'appearance.density.compact': 'Compact',
+      'appearance.density.standard': 'Standard',
+      'appearance.density.comfortable': 'Comfortable',
+      'appearance.advanced.hint': 'One custom property per line; only --dshAp-* names are applied. For example: --dshAp-accent: #7C3AED;',
+      'appearance.advanced.apply': 'Apply',
+      'appearance.advanced.clear': 'Clear',
+      'appearance.advanced.applied': '{n} custom properties applied',
+      'appearance.advanced.invalid': 'Not applied: {list}',
+      'appearance.done': 'Done',
       'menu.pinToSpace': 'Pin to Pinned list',
       'menu.unpinFromSpace': 'Remove from Pinned list',
       'menu.moveToSpace': 'Move to Pinned list',
@@ -248,7 +486,7 @@ window.__ModuleLoader__.load({
       'action.unpin': 'Unpin',
       'action.archive': 'Archive session',
       'action.unarchive': 'Unarchive',
-      'viewOptions.label': 'View & pin options',
+      'viewOptions.label': 'View, pin & appearance',
       'groupBy.label': 'Group by',
       'groupBy.workspace': 'Workspace',
       'groupBy.workspaceTree': 'Workspace tree',
@@ -268,6 +506,7 @@ window.__ModuleLoader__.load({
       'search.hasMore': 'Showing the first {n} matches',
       'sessions.expandCount': '{n} more',
       'sessions.collapse': 'Show less',
+      'sessions.more': 'Show more sessions',
       'empty.workspace': 'No sessions in this workspace',
       'empty.none': 'No sessions yet',
       'empty.noneArchived': 'No archived sessions',
@@ -421,6 +660,81 @@ window.__ModuleLoader__.load({
   }
 }
 
+/* Appearance knobs resolve into these, so the panel only flips root attributes
+   or CSS variables and the stylesheet never needs rebuilding. */
+:root {
+  --dshAp-tint-card: 7%;
+  --dshAp-tint-border: 22%;
+  --dshAp-tint-hover-card: 11%;
+  --dshAp-tint-hover-border: 34%;
+  --dshAp-tint-selected-card: 15%;
+  --dshAp-tint-selected-border: 62%;
+}
+
+:root[data-dshap-intensity='soft'] {
+  --dshAp-tint-card: 4%;
+  --dshAp-tint-border: 14%;
+  --dshAp-tint-hover-card: 7%;
+  --dshAp-tint-hover-border: 24%;
+  --dshAp-tint-selected-card: 9%;
+  --dshAp-tint-selected-border: 44%;
+}
+
+:root[data-dshap-intensity='strong'] {
+  --dshAp-tint-card: 12%;
+  --dshAp-tint-border: 34%;
+  --dshAp-tint-hover-card: 18%;
+  --dshAp-tint-hover-border: 48%;
+  --dshAp-tint-selected-card: 22%;
+  --dshAp-tint-selected-border: 78%;
+}
+
+/* Row density: one root attribute, three heights. */
+:root[data-dshap-density='compact'] .dshAp_row,
+:root[data-dshap-density='compact'] .dshAp_wsRow {
+  height: 28px;
+}
+
+:root[data-dshap-density='comfortable'] .dshAp_row,
+:root[data-dshap-density='comfortable'] .dshAp_wsRow {
+  height: 36px;
+}
+
+:root[data-dshap-density='compact'] .dshAp_actRow {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+:root[data-dshap-density='comfortable'] .dshAp_actRow {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+:root[data-dshap-density='compact'] .dshAp_priorityCard {
+  padding: 6px 10px;
+}
+
+:root[data-dshap-density='comfortable'] .dshAp_priorityCard {
+  padding: 10px 10px;
+}
+
+/* "Tint priority cards" off keeps the neutral surface for people who only want
+   the header colored. */
+:root[data-dshap-tint='off'] .dshAp_priorityCard {
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-border-l1);
+}
+
+:root[data-dshap-tint='off'] .dshAp_priorityCard:hover {
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+:root[data-dshap-tint='off'] .dshAp_priorityCardSelected {
+  background: var(--dsw-alias-interactive-bg-active);
+  border-color: var(--dsw-alias-border-l2);
+}
+
 .dshAp_root {
   box-sizing: border-box;
   min-height: 0;
@@ -465,8 +779,8 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_railBtnActive {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 15%, transparent);
-  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 15%, transparent);
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_header {
@@ -539,13 +853,13 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_bellBtnActive {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
-  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 16%, transparent);
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_bellBtnActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
-  color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 22%, transparent);
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_bellBadge {
@@ -555,13 +869,13 @@ window.__ModuleLoader__.load({
   min-width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: var(--dsw-alias-brand-primary);
+  background: var(--dshAp-unread, var(--dshAp-accent, var(--dsw-alias-brand-primary)));
   box-shadow: 0 0 0 1.5px var(--dsw-specific-sidebar-fill);
   pointer-events: none;
 }
 
 .dshAp_bellBadgeWarn {
-  background: var(--dsw-alias-state-warn-primary);
+  background: var(--dshAp-pending, var(--dsw-alias-state-warn-primary));
 }
 
 .dshAp_bellBadgeWarn::after {
@@ -569,7 +883,7 @@ window.__ModuleLoader__.load({
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  border: 1.5px solid var(--dsw-alias-state-warn-primary);
+  border: 1.5px solid var(--dshAp-pending, var(--dsw-alias-state-warn-primary));
   transform-origin: center;
   animation: dshApBadgeRing 2.4s var(--ds-ease-in-out) infinite;
   will-change: transform, opacity;
@@ -590,7 +904,7 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_searchBar:focus-within {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_searchInput {
@@ -637,10 +951,42 @@ window.__ModuleLoader__.load({
   overflow-y: auto;
   overflow-x: hidden;
   padding-bottom: 14px;
-  overscroll-behavior: contain;
   /* Same gutter the native session list reserves, so rows never shift. */
   scrollbar-gutter: stable;
 }
+
+.dshAp_toolbar, .dshAp_activityFilters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 6px;
+}
+
+.dshAp_activityFilter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--dsw-radius-sm, 6px);
+  white-space: nowrap;
+}
+
+.dshAp_activityFilters { flex-wrap: wrap; }
+.dshAp_activityFilter { min-height: 25px; padding: 1px 6px; font-size: 11px; border-color: var(--dsw-alias-border-l1); }
+.dshAp_activityFilter:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshAp_activityFilter[aria-pressed=true] {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 32%, var(--dsw-alias-border-l1));
+}
+.dshAp_activityFilter:focus-visible {
+  outline: 2px solid var(--dshAp-accent, var(--dsw-alias-brand-primary));
+  outline-offset: 1px;
+}
+.dshAp_filterCount { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
 
 .dshAp_treeContainer {
   position: relative;
@@ -703,7 +1049,7 @@ window.__ModuleLoader__.load({
 .dshAp_pinnedTopTitle {
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dshAp-pinned, var(--dshAp-accent, var(--dsw-alias-brand-primary)));
   letter-spacing: 0.01em;
 }
 
@@ -805,7 +1151,7 @@ window.__ModuleLoader__.load({
   right: 8px;
   height: 2px;
   border-radius: 2px;
-  background: var(--dsw-alias-brand-primary);
+  background: var(--dshAp-accent, var(--dsw-alias-brand-primary));
   pointer-events: none;
   z-index: 3;
   animation: dshApDropIndicator var(--ds-transition-duration-fast) var(--ds-ease-in-out);
@@ -844,7 +1190,7 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_wsIconActive {
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_wsChevron {
@@ -1046,11 +1392,11 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_dotUnread {
-  background: var(--dsw-alias-brand-primary);
+  background: var(--dshAp-unread, var(--dshAp-accent, var(--dsw-alias-brand-primary)));
 }
 
 .dshAp_dotWarn {
-  background: var(--dsw-alias-state-warn-primary);
+  background: var(--dshAp-pending, var(--dsw-alias-state-warn-primary));
 }
 
 .dshAp_spinner {
@@ -1061,7 +1407,16 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_spinnerAccent {
-  color: var(--dsw-alias-brand-primary);
+  color: var(--dshAp-running, var(--dshAp-accent, var(--dsw-alias-brand-primary)));
+}
+
+/* Pin glyphs (workspace-pinned rows and the Pinned header) follow the pinned
+   state color, falling back to the accent. */
+.dshAp_pinGlyph {
+  color: var(--dshAp-pinned, var(--dshAp-accent, var(--dsw-alias-brand-primary)));
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 /* Codex-Style Activity View */
@@ -1084,13 +1439,21 @@ window.__ModuleLoader__.load({
   user-select: none;
 }
 
+/* The Priority header is the one section label that carries the accent, so the
+   triage area is identifiable at a glance instead of blending into the feed. */
+.dshAp_actGroupTitleAccent {
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+}
+
 .dshAp_priorityCard {
   position: relative;
   border-radius: var(--dsw-radius-md);
   padding: 8px 10px;
   margin: 0 2px;
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l1);
+  /* Tinted by the accent rather than sitting on a neutral layer, so a custom
+     color actually shows up in the Priority area (not only when selected). */
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-card), var(--dsw-alias-bg-layer-2));
+  border: 1px solid color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-border), var(--dsw-alias-border-l1));
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1100,13 +1463,13 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_priorityCard:hover {
-  background: var(--dsw-alias-interactive-bg-active);
-  border-color: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-hover-card), var(--dsw-alias-bg-layer-2));
+  border-color: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-hover-border), var(--dsw-alias-border-l1));
 }
 
 .dshAp_priorityCardSelected {
-  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, var(--dsw-alias-border-l1));
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, var(--dsw-alias-bg-layer-1));
+  border-color: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-selected-border), var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) var(--dshAp-tint-selected-card), var(--dsw-alias-bg-layer-1));
 }
 
 .dshAp_actRow {
@@ -1174,6 +1537,16 @@ window.__ModuleLoader__.load({
   min-width: 0;
 }
 
+.dshAp_actWorkspace {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dshAp_actStatus { flex: none; font-variant-numeric: tabular-nums; }
+
 .dshAp_actSnippet {
   font-size: 12px;
   line-height: 17px;
@@ -1190,8 +1563,10 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_actRow:hover .dshAp_actHoverMenuBtn,
+.dshAp_actRow:focus-within .dshAp_actHoverMenuBtn,
 .dshAp_actRowMenuOpen .dshAp_actHoverMenuBtn,
-.dshAp_priorityCard:hover .dshAp_actHoverMenuBtn {
+.dshAp_priorityCard:hover .dshAp_actHoverMenuBtn,
+.dshAp_priorityCard:focus-within .dshAp_actHoverMenuBtn {
   display: inline-flex;
 }
 
@@ -1420,7 +1795,7 @@ window.__ModuleLoader__.load({
 }
 
 .dshAp_modalInput:focus {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
 }
 
 .dshAp_dirList {
@@ -1470,13 +1845,239 @@ window.__ModuleLoader__.load({
 
 .dshAp_btnPrimary {
   border-color: transparent;
-  background: var(--dsw-alias-brand-primary);
-  color: var(--dsw-alias-bg-base);
+  background: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+  color: var(--dshAp-accent-contrast, var(--dsw-alias-bg-base));
 }
 
 .dshAp_btnDanger {
   border-color: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-state-error-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Appearance panel (opened from the sidebar's own settings menu). A wide,
+   scrollable card that reuses the modal shell and the plugin's swatch styles.
+   --------------------------------------------------------------------------- */
+.dshAp_appearanceCard {
+  max-width: 620px;
+  padding: 0;
+  gap: 0;
+  max-height: min(760px, calc(100vh - 48px));
+}
+
+.dshAp_appearanceHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 10px;
+}
+
+.dshAp_appearanceBody {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 4px 20px 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.dshAp_appearanceSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dshAp_appearanceSectionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0.02em;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dshAp_appearanceHint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dshAp_paletteTabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The custom hex field rides on the palette-tab row, so the swatch row below
+   stays a pure colour strip. */
+.dshAp_paletteTabs .dshAp_accentHex {
+  margin-left: auto;
+}
+
+.dshAp_paletteTab {
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.dshAp_paletteTab:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_paletteTabActive {
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 14%, transparent);
+  border-color: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 40%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l1);
+  align-self: flex-start;
+}
+
+.dshAp_segment {
+  border: none;
+  background: transparent;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  padding: 4px 12px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.dshAp_segment:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_segmentActive {
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+}
+
+.dshAp_optionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dshAp_optionLabel {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dshAp_stateRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dshAp_stateLabel {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dshAp_chip {
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  flex: none;
+}
+
+.dshAp_chip:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_chipActive {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--dshAp-accent, var(--dsw-alias-brand-primary)) 16%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+  flex: none;
+  padding: 0;
+  transition: background var(--ds-transition-duration-fast) var(--ds-ease-in-out), border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.dshAp_switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--dsw-alias-switch-thumb, var(--dsw-alias-bg-base));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent);
+  transition: transform var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.dshAp_switchOn {
+  background: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+  border-color: transparent;
+}
+
+.dshAp_switchOn::after {
+  transform: translateX(16px);
+}
+
+.dshAp_cssInput {
+  width: 100%;
+  min-height: 78px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  outline: none;
+}
+
+.dshAp_cssInput:focus {
+  border-color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+}
+
+.dshAp_advancedActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dshAp_appearanceCard .dshAp_modalFooter {
+  padding: 12px 20px 16px;
+  margin-top: 0;
 }
 
 /* Single-list ("In one list") section header above every session row. */
@@ -1492,6 +2093,153 @@ window.__ModuleLoader__.load({
   font-size: 12px;
   font-weight: 600;
   user-select: none;
+}
+
+/* DSH General-settings row (settings.general.item): sidebar accent color.
+   Mirrors the shell's own rows — .5px hairline, 16px rhythm, 14/20 title and
+   12/18 secondary description — so it reads as a built-in preference. */
+.dshAp_accentRow {
+  box-sizing: border-box;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dshAp_accentTitle {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dshAp_accentDesc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dshAp_accentControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* Swatches wrap as one block, so the hex field keeps its place at the end of
+   the row instead of drifting between two swatch lines. */
+.dshAp_swatchRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dshAp_swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  padding: 0;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-bg-base);
+  transition: transform var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+@media (hover: hover) {
+  .dshAp_swatch:hover {
+    transform: scale(1.08);
+  }
+}
+
+.dshAp_swatch:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.dshAp_swatchActive {
+  border-color: transparent;
+  box-shadow: 0 0 0 1px var(--dsw-alias-border-l4);
+}
+
+.dshAp_swatchFollow {
+  background: var(--dsw-alias-brand-primary);
+}
+
+/* The custom swatch is the native picker's trigger, so its fill is the palette
+   wheel rather than a color: it reads as "anything else". */
+.dshAp_swatchCustom {
+  background: conic-gradient(from 210deg, #ff6b6b, #ffd166, #4ade80, #38bdf8, #a78bfa, #f472b6, #ff6b6b);
+}
+
+.dshAp_accentHex {
+  box-sizing: border-box;
+  width: 96px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 26px;
+  outline: none;
+}
+
+.dshAp_accentHex::placeholder {
+  color: var(--dsw-alias-label-secondary);
+  opacity: 0.72;
+}
+
+.dshAp_accentHex:focus {
+  border-color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+}
+
+.dshAp_accentHexInvalid,
+.dshAp_accentHexInvalid:focus {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.dshAp_accentError {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* Text-button that opens the full appearance panel from the DSH settings row. */
+.dshAp_linkBtn {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dshAp-accent, var(--dsw-alias-brand-primary));
+  cursor: pointer;
+}
+
+.dshAp_linkBtn:hover {
+  text-decoration: underline;
+}
+
+/* The native color input only exists as the picker's anchor: 1px, invisible,
+   never focusable by tab so the swatch stays the single keyboard stop. */
+.dshAp_colorInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: none;
+  padding: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1519,7 +2267,8 @@ window.__ModuleLoader__.load({
   .dshAp_iconBtn,
   .dshAp_railBtn,
   .dshAp_miniBtn,
-  .dshAp_searchClear {
+  .dshAp_searchClear,
+  .dshAp_swatch {
     transition: none;
   }
 }
@@ -1611,6 +2360,7 @@ window.__ModuleLoader__.load({
     }
 
     function IconSearch({ size = 15 }) {
+      if (NativeSearchIcon) return h(NativeSearchIcon, { size })
       return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
         h('circle', { cx: '7.1', cy: '7.1', r: '4.4', stroke: 'currentColor', strokeWidth: '1.35' }),
         h('path', { d: 'm10.5 10.5 3 3', stroke: 'currentColor', strokeWidth: '1.35', strokeLinecap: 'round' }),
@@ -1642,6 +2392,20 @@ window.__ModuleLoader__.load({
     function IconCheck({ size = 14 }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
         h('path', { d: 'm3.3 8.3 3 3 6.4-6.6', stroke: 'currentColor', strokeWidth: '1.55', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function IconPalette({ size = 14 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', {
+          d: 'M8 2.3a5.7 5.7 0 1 0 0 11.4c.86 0 1.35-.58 1.35-1.25 0-.38-.15-.66-.34-.89a1.5 1.5 0 0 1-.28-.83c0-.69.56-1.18 1.27-1.18h.87c1.17 0 2.03-.86 2.03-2A5.3 5.3 0 0 0 8 2.3Z',
+          stroke: 'currentColor',
+          strokeWidth: '1.15',
+          strokeLinejoin: 'round',
+        }),
+        h('circle', { cx: '5.5', cy: '6.2', r: '0.85', fill: 'currentColor' }),
+        h('circle', { cx: '8.4', cy: '4.9', r: '0.85', fill: 'currentColor' }),
+        h('circle', { cx: '4.9', cy: '9.1', r: '0.85', fill: 'currentColor' }),
       )
     }
 
@@ -2023,9 +2787,14 @@ window.__ModuleLoader__.load({
           if (raw) {
             const parsed = JSON.parse(raw)
             if (parsed !== null && typeof parsed === 'object') {
-              state = { ...initialValue, ...parsed }
-              if (storageKey === VIEW_STORAGE_KEY) {
-                state.activityOpen = false
+              state = {
+                ...initialValue,
+                projectsExpanded: parsed.projectsExpanded !== false,
+                groupBy: pickChoice(parsed.groupBy, ['workspace', 'workspace-tree', 'flat'], initialValue.groupBy),
+                orderBy: pickChoice(parsed.orderBy, ['updated', 'manual'], initialValue.orderBy),
+                archivedFilter: pickChoice(parsed.archivedFilter, ['default', 'show', 'only'], initialValue.archivedFilter),
+                groupExpansion: pickPlainObject(parsed.groupExpansion, initialValue.groupExpansion),
+                sessionOrderByAccount: pickPlainObject(parsed.sessionOrderByAccount, initialValue.sessionOrderByAccount),
               }
             }
           }
@@ -2061,6 +2830,183 @@ window.__ModuleLoader__.load({
         () => selector(store.getSnapshot()),
         () => selector(store.getSnapshot()),
       )
+    }
+
+    /**
+     * Parse the advanced `--dshAp-*` payload. Accepts either one `name: value;`
+     * declaration per line or a JSON object. Names outside the plugin's own
+     * `--dshAp-` namespace are rejected so a paste can never retheme the whole
+     * DSH shell through `--dsw-alias-*`.
+     */
+    function parseCustomVars(text) {
+      const entries = []
+      const rejected = []
+      const allowed = (name, value) => CUSTOM_VAR_NAME.test(name) && typeof value === 'string' &&
+        value.trim() !== '' && !/[;{}"'\\]/.test(value) && !/\b(?:url|(?:-webkit-)?image-set)\s*\(/i.test(value)
+      if (typeof text !== 'string' || text.trim() === '') return { entries, rejected }
+      const body = text.trim()
+
+      if (body.startsWith('{')) {
+        let parsed = null
+        try {
+          parsed = JSON.parse(body)
+        } catch (_err) {
+          rejected.push(body.split('\n')[0])
+          return { entries, rejected }
+        }
+        for (const [name, value] of Object.entries(parsed ?? {})) {
+          if (allowed(name, value)) {
+            entries.push([name, value.trim()])
+          } else {
+            rejected.push(name)
+          }
+        }
+        return { entries, rejected }
+      }
+
+      for (const line of body.split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed === '' || trimmed.startsWith('//')) continue
+        const match = trimmed.match(/^(--[A-Za-z0-9-]+)\s*:\s*(.+?)\s*;?$/)
+        if (!match) {
+          rejected.push(trimmed)
+          continue
+        }
+        if (!allowed(match[1], match[2])) {
+          rejected.push(match[1])
+          continue
+        }
+        entries.push([match[1], match[2]])
+      }
+      return { entries, rejected }
+    }
+
+    // Custom variable names currently published on the root, so the next apply
+    // can clear the ones the user deleted from the textarea.
+    let publishedCustomVars = []
+
+    /**
+     * Publish the whole appearance on the document root. Every property is read
+     * by the plugin's own selectors only, so clearing them falls straight back
+     * to the DSH tokens and the rest of the shell never repaints.
+     */
+    function applyAppearanceToDocument(appearance) {
+      if (typeof document === 'undefined') return
+      const root = document.documentElement
+      if (!root || !root.style) return
+      const next = { ...DEFAULT_APPEARANCE, ...(appearance ?? {}) }
+
+      for (const key of APPEARANCE_COLOR_KEYS) {
+        const value = normalizeAccent(next[key])
+        if (value === '') root.style.removeProperty(APPEARANCE_VARS[key])
+        else root.style.setProperty(APPEARANCE_VARS[key], value)
+      }
+
+      const accent = normalizeAccent(next.accent)
+      if (accent === '') root.style.removeProperty(ACCENT_CONTRAST_VAR)
+      else root.style.setProperty(ACCENT_CONTRAST_VAR, accentContrast(accent))
+
+      root.dataset.dshapIntensity = APPEARANCE_INTENSITIES.includes(next.intensity) ? next.intensity : 'standard'
+      root.dataset.dshapDensity = APPEARANCE_DENSITIES.includes(next.density) ? next.density : 'standard'
+      root.dataset.dshapTint = next.tintPriority === false ? 'off' : 'on'
+
+      for (const name of publishedCustomVars) root.style.removeProperty(name)
+      publishedCustomVars = []
+      const { entries } = parseCustomVars(next.cssVars)
+      for (const [name, value] of entries) {
+        root.style.setProperty(name, value)
+        publishedCustomVars.push(name)
+      }
+    }
+
+    /** CSS expression that renders a state color's *effective* value in a swatch. */
+    function appearanceColorCss(key) {
+      if (key === 'accent') return 'var(--dshAp-accent, var(--dsw-alias-brand-primary))'
+      if (key === 'pending') return 'var(--dshAp-pending, var(--dsw-alias-state-warn-primary))'
+      return `var(${APPEARANCE_VARS[key]}, var(--dshAp-accent, var(--dsw-alias-brand-primary)))`
+    }
+
+    /**
+     * Hex input shared by the DSH settings row and the appearance panel. It keeps
+     * its own draft so a half-typed value never reaches the Host; only a full six
+     * digits, Enter or blur commit, and `''` resets the field to its default.
+     */
+    function HexField({ value, placeholder, ariaLabel, onCommit }) {
+      const [draft, setDraft] = useState(value ?? '')
+      const [invalid, setInvalid] = useState(false)
+
+      useEffect(() => {
+        setDraft(value ?? '')
+        setInvalid(false)
+      }, [value])
+
+      return h('input', {
+        type: 'text',
+        className: `dshAp_accentHex${invalid ? ' dshAp_accentHexInvalid' : ''}`,
+        value: draft,
+        placeholder,
+        spellCheck: false,
+        autoComplete: 'off',
+        maxLength: 7,
+        'aria-label': ariaLabel,
+        'aria-invalid': invalid ? 'true' : undefined,
+        onChange: (e) => {
+          const next = e.target.value
+          setDraft(next)
+          const raw = next.trim().replace(/^#/, '')
+          if (raw === '') {
+            setInvalid(false)
+            onCommit('')
+            return
+          }
+          if (!/^[0-9a-fA-F]{0,6}$/.test(raw)) {
+            setInvalid(true)
+            return
+          }
+          setInvalid(false)
+          // Only a full six-digit value commits while typing: a three-digit
+          // shorthand would otherwise expand mid-word and fight the caret.
+          if (raw.length === 6) {
+            const normalized = `#${raw}`.toUpperCase()
+            setDraft(normalized)
+            onCommit(normalized)
+          }
+        },
+        onBlur: () => {
+          const normalized = normalizeAccent(draft)
+          if (normalized === '') {
+            setDraft(value ?? '')
+            setInvalid(false)
+            return
+          }
+          setDraft(normalized)
+          onCommit(normalized)
+        },
+        onKeyDown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            e.currentTarget.blur()
+          }
+        },
+      })
+    }
+
+    /** Resolved `--dsw-alias-brand-primary` as `#RRGGBB`, when the browser can compute it. */
+    function readBrandColor() {
+      if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return ''
+      // DSH declares the palette on `body`, and custom properties inherit down,
+      // so `documentElement` would read an empty value.
+      const scope = document.body ?? document.documentElement
+      if (!scope) return ''
+      const raw = getComputedStyle(scope).getPropertyValue('--dsw-alias-brand-primary').trim()
+      if (raw === '') return ''
+      if (/^#[0-9a-fA-F]{3,8}$/.test(raw)) return normalizeAccent(raw)
+      const rgb = raw.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i)
+      if (!rgb) return ''
+      const hex = rgb.slice(1, 4)
+        .map((part) => Math.max(0, Math.min(255, Math.round(Number(part)))).toString(16).padStart(2, '0'))
+        .join('')
+      return `#${hex}`.toUpperCase()
     }
 
     // -------------------------------------------------------------------------
@@ -2115,22 +3061,10 @@ window.__ModuleLoader__.load({
 
     function normalizeFolderPath(p) {
       if (!p) return ''
-      const normalized = (/^[A-Za-z]:[/\\]/.test(p) || p.startsWith('\\\\')) ? p.replaceAll('\\', '/') : p
+      const normalized = (/^[A-Za-z]:[/\\]/.test(p) || p.startsWith('\\\\'))
+        ? p.replaceAll('\\', '/').toLowerCase()
+        : p
       return normalized.replace(/\/+$/, '')
-    }
-
-    function findParentWorkspacePath(path, allPaths) {
-      const child = normalizeFolderPath(path)
-      let best
-      let bestLen = -1
-      for (const candidate of allPaths) {
-        const root = normalizeFolderPath(candidate)
-        if (root.length > bestLen && child !== root && child.startsWith(`${root}/`)) {
-          best = candidate
-          bestLen = root.length
-        }
-      }
-      return best
     }
 
     function resolvePinScope(sessionId, isHostPinned, hostState) {
@@ -2147,8 +3081,9 @@ window.__ModuleLoader__.load({
       if (running) return false
       if (hostState.forceUnread?.[sessionId] === true) return true
       if (isMain) return false
-      const seenAt = hostState.readAt?.[sessionId] ?? hostState.baselineAt ?? 0
-      if (completionUnread && (hostState.readAt?.[sessionId] ?? 0) < Math.max(lastTurnEndAt || 0, updatedAt || 0)) {
+      const explicitSeenAt = Math.max(hostState.readAt?.[sessionId] ?? 0, hostState.allReadAt ?? 0)
+      const seenAt = Math.max(explicitSeenAt, hostState.baselineAt ?? 0)
+      if (completionUnread && explicitSeenAt < Math.max(lastTurnEndAt || 0, updatedAt || 0)) {
         return true
       }
       if ((lastTurnEndAt || 0) > seenAt) return true
@@ -2187,14 +3122,15 @@ window.__ModuleLoader__.load({
     function clampPopoverPosition(rect, width = 224, estimatedHeight = 260, align = 'end') {
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
       const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+      width = Math.max(0, Math.min(width, vw - 16))
       let left = align === 'end' ? rect.right - width : rect.left
-      if (left + width > vw - 8) left = Math.max(8, vw - width - 8)
-      if (left < 8) left = 8
-      let top = rect.bottom + 5
-      if (top + estimatedHeight > vh - 10 && rect.top - estimatedHeight > 10) {
-        top = Math.max(8, rect.top - estimatedHeight - 5)
-      }
-      return { left, top }
+      left = Math.max(8, Math.min(left, vw - width - 8))
+      const below = Math.max(0, vh - rect.bottom - 13)
+      const above = Math.max(0, rect.top - 13)
+      const opensUp = below < estimatedHeight && above > below
+      const maxHeight = opensUp ? above : below
+      const vertical = opensUp ? { bottom: vh - rect.top + 5 } : { top: rect.bottom + 5 }
+      return { left, width, maxHeight, ...vertical }
     }
 
     // -------------------------------------------------------------------------
@@ -2235,6 +3171,7 @@ window.__ModuleLoader__.load({
       const initialHostState = {
         revision: 0,
         baselineAt: Date.now(),
+        allReadAt: 0,
         pinMode: 'hybrid',
         defaultPinTarget: 'space',
         hideSpacePinsInWorkspace: true,
@@ -2250,13 +3187,32 @@ window.__ModuleLoader__.load({
           includeScheduledInPriority: false,
           unreadOnly: false,
         },
+        appearance: { ...DEFAULT_APPEARANCE },
       }
-      const hostStore = createMiniStore(initialHostState, CACHE_STORAGE_KEY)
+      const hostStore = createMiniStore(initialHostState)
+
+      // Paint the cached appearance on first render, then follow the host state.
+      ctx.effect(() => {
+        let previous
+        const sync = () => {
+          const appearance = hostStore.getSnapshot().appearance
+          if (appearance === previous) return
+          previous = appearance
+          applyAppearanceToDocument(appearance)
+        }
+        sync()
+        const off = hostStore.subscribe(sync)
+        return () => {
+          off()
+          applyAppearanceToDocument(null)
+        }
+      }, `${PLUGIN_ID}: appearance paint`)
 
       // Local UI store (initialized from native DSH workspace view for persistent groupExpansion & modes)
       const nativeDshView = loadNativeWorkspaceView()
       const initialUiState = {
         activityOpen: false,
+        flatLimit: FLAT_PAGE_SIZE,
         projectsExpanded: true,
         groupBy: pickChoice(nativeDshView.groupBy, ['workspace', 'workspace-tree', 'flat'], 'workspace'),
         orderBy: pickChoice(nativeDshView.orderBy, ['updated', 'manual'], 'updated'),
@@ -2296,94 +3252,180 @@ window.__ModuleLoader__.load({
         if (toastExitTimer) clearTimeout(toastExitTimer)
       }, `${PLUGIN_ID}: toast timer`)
 
-      // Scheduled session IDs source
-      const scheduledSessionsStore = createMiniStore({ ids: [] })
+      const lifetime = new AbortController()
+      let committedState = initialHostState
+      let nextWrite = Promise.resolve()
+      let hostRead = null
+      let hostEpoch = 0
+      const pendingWrites = new Set()
 
-      async function refreshScheduledCatalog() {
-        const scheduleApi = ctx.remote?.schedule
-        if (!scheduleApi || typeof scheduleApi.catalog !== 'function') return
-        try {
-          const res = await scheduleApi.catalog()
-          const entries = Array.isArray(res) ? res : (res?.ok ? res.value : [])
-          if (Array.isArray(entries)) {
-            const activeIds = [...new Set(
-              entries
-                .filter((r) => r && r.status === 'active' && typeof r.sessionId === 'string')
-                .map((r) => r.sessionId),
-            )]
-            scheduledSessionsStore.set({ ids: activeIds })
-          }
-        } catch (_err) {}
+      function paintHostState() {
+        let state = committedState
+        for (const update of pendingWrites) state = update(state)
+        hostStore.set(state)
       }
 
-      async function syncFromHost() {
-        try {
-          const res = await fetch(API_URL, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { Accept: 'application/json' },
-          })
-          if (!res.ok) return
-          const payload = await res.json()
-          if (payload?.ok && payload.state) {
-            // Ignore replies older than the optimistic revision.
-            hostStore.set((current) => (Number(payload.state.revision) >= Number(current.revision)
-              ? payload.state
-              : current))
-          }
-        } catch (_err) {}
-      }
-
-      async function callHostAction(action, body = {}, optimisticUpdater) {
-        if (typeof optimisticUpdater === 'function') {
-          hostStore.set(optimisticUpdater)
+      function acceptHostState(state) {
+        if (state && Number.isInteger(state.revision) && state.revision > committedState.revision) {
+          committedState = state
         }
-        try {
-          const res = await fetch(API_URL, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({ action, ...body }),
-          })
-          const payload = await res.json().catch(() => null)
-          if (payload?.ok && payload.state) {
-            hostStore.set((current) => (Number(payload.state.revision) >= Number(current.revision)
-              ? payload.state
-              : current))
-          } else if (!res.ok) {
+      }
+
+      function syncFromHost() {
+        if (hostRead !== null || lifetime.signal.aborted) return hostRead
+        const epoch = hostEpoch
+        const read = (async () => {
+          const controller = new AbortController()
+          let timeout
+          let rejectCancelled
+          const cancelled = new Promise((_, reject) => { rejectCancelled = reject })
+          const onAbort = () => {
+            controller.abort()
+            rejectCancelled(new Error('Sidebar host read cancelled'))
+          }
+          lifetime.signal.addEventListener('abort', onAbort, { once: true })
+          timeout = window.setTimeout(onAbort, HOST_READ_TIMEOUT_MS)
+          try {
+            const payload = await Promise.race([cancelled, (async () => {
+              const res = await fetch(API_URL, {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+                signal: controller.signal,
+              })
+              if (!res.ok) return null
+              return res.json()
+            })()])
+            if (lifetime.signal.aborted || epoch !== hostEpoch || !payload?.ok) return
+            const previous = committedState
+            acceptHostState(payload.state)
+            if (committedState !== previous) paintHostState()
+          } catch (_err) {
+          } finally {
+            window.clearTimeout(timeout)
+            lifetime.signal.removeEventListener('abort', onAbort)
+          }
+        })()
+        hostRead = read
+        void read.finally(() => { if (hostRead === read) hostRead = null })
+        return read
+      }
+
+      function callHostAction(action, body, update, quiet = false) {
+        const optimistic = (state) => update(state)
+        pendingWrites.add(optimistic)
+        paintHostState()
+        const write = nextWrite.then(async () => {
+          let result
+          const epoch = hostEpoch
+          try {
+            if (lifetime.signal.aborted) return { ok: false }
+            const res = await fetch(API_URL, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ ...body, action }),
+              signal: lifetime.signal,
+            })
+            const payload = await res.json()
+            result = res.ok && payload?.ok ? payload : { ok: false, error: payload?.error ?? `HTTP ${res.status}` }
+            if (result.ok && epoch === hostEpoch && !lifetime.signal.aborted) acceptHostState(result.state)
+          } catch (error) {
+            result = { ok: false, error: error instanceof Error ? error.message : String(error) }
+          } finally {
+            pendingWrites.delete(optimistic)
+            if (!lifetime.signal.aborted) paintHostState()
+          }
+          if (!result.ok && !lifetime.signal.aborted) {
+            if (!quiet) showToast(ctx.locale.bind(LOCALE_NS)('toast.error', { message: result.error }))
+            // A response may be lost after the Host committed the operation.
             await syncFromHost()
           }
-          return payload ?? { ok: false, error: `HTTP ${res.status}` }
-        } catch (error) {
-          await syncFromHost()
-          return { ok: false, error: error instanceof Error ? error.message : String(error) }
-        }
+          return result
+        })
+        nextWrite = write.catch(() => {})
+        return write
       }
 
       ctx.effect(() => {
         syncFromHost()
-        refreshScheduledCatalog()
         const offReset = ctx.on('connection/reset', () => {
+          hostEpoch += 1
+          committedState = { ...committedState, revision: 0 }
+          hostRead = null
           syncFromHost()
-          refreshScheduledCatalog()
         })
-        const offWs = typeof ctx.workspaces?.list?.subscribe === 'function'
-          ? ctx.workspaces.list.subscribe(() => { syncFromHost() })
-          : () => {}
-        const offSchedule = typeof ctx.remote?.$on === 'function'
-          ? ctx.remote.$on('schedule/changed', () => refreshScheduledCatalog())
-          : () => {}
+        let pinned = ctx.workspaces?.list?.getSnapshot?.()?.pinnedSessionIds
+        const offWs = ctx.workspaces?.list?.subscribe?.(() => {
+          const next = ctx.workspaces.list.getSnapshot().pinnedSessionIds
+          if (next === pinned) return
+          pinned = next
+          syncFromHost()
+        })
+        // Host actions can also originate in another window or in the agent tool.
+        // Plugin-state writes do not emit a client workspace event. Stop the
+        // timer completely while hidden, and resync immediately on return.
+        let syncTimer = null
+        const tick = () => { if (document.visibilityState !== 'hidden') syncFromHost() }
+        const startTimer = () => {
+          if (syncTimer === null && document.visibilityState !== 'hidden') {
+            syncTimer = window.setInterval(tick, HOST_SYNC_INTERVAL_MS)
+          }
+        }
+        const stopTimer = () => {
+          if (syncTimer !== null) window.clearInterval(syncTimer)
+          syncTimer = null
+        }
+        const onVisibility = () => {
+          if (document.visibilityState === 'hidden') stopTimer()
+          else { syncFromHost(); startTimer() }
+        }
+        const onFocus = () => {
+          if (document.visibilityState !== 'hidden') { syncFromHost(); startTimer() }
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        window.addEventListener('focus', onFocus)
+        startTimer()
         return () => {
-          offReset()
-          offWs()
-          offSchedule()
+          lifetime.abort()
+          stopTimer()
+          offReset?.()
+          offWs?.()
+          document.removeEventListener('visibilitychange', onVisibility)
+          window.removeEventListener('focus', onFocus)
         }
       }, `${PLUGIN_ID}: host sync`)
 
+      const scheduledSessionsStore = createMiniStore({ ids: [] })
+      ctx.inject(['remote.schedule'], (scheduleCtx) => {
+        scheduleCtx.effect(() => {
+          let generation = 0
+          const refresh = async () => {
+            const request = ++generation
+            try {
+              const result = await scheduleCtx.remote.schedule.catalog()
+              if (request !== generation || !result.ok) return
+              const ids = [...new Set(result.value
+                .filter((row) => row.status === 'active' && row.target?.kind === 'session')
+                .map((row) => row.target.sessionId))]
+              scheduledSessionsStore.set((previous) => (
+                ids.length === previous.ids.length && ids.every((id, index) => id === previous.ids[index]) ? previous : { ids }
+              ))
+            } catch (_err) {}
+          }
+          refresh()
+          const offSchedule = scheduleCtx.remote.$on('schedule/changed', refresh)
+          const offReset = scheduleCtx.on('connection/reset', refresh)
+          return () => {
+            generation += 1
+            offSchedule()
+            offReset()
+            scheduledSessionsStore.set({ ids: [] })
+          }
+        }, `${PLUGIN_ID}: scheduled chats`)
+      })
+
       // Register Codex-style ⌥⌘U shortcut to toggle Activity View
+      const searchRequests = createMiniStore(0)
       const shortcutsService = ctx.get('shortcuts')
       if (shortcutsService && typeof shortcutsService.register === 'function') {
         ctx.effect(() => {
@@ -2401,7 +3443,7 @@ window.__ModuleLoader__.load({
                 'web:windows': { code: 'KeyU', modifiers: ['primary', 'alt'] },
               },
               regions: ['page', 'editable'],
-              modals: [],
+              modals: ['sidebar'],
               resolve: () => ({
                 status: 'handled',
                 run: () => {
@@ -2413,120 +3455,87 @@ window.__ModuleLoader__.load({
             return undefined
           }
         }, `${PLUGIN_ID}: shortcut`)
-      }
-
-      // Pin through uiWorkspace (it keeps native pin order); workspaces is the fallback.
-      async function callPinService(method, sessionId) {
-        const owner = typeof ctx.uiWorkspace?.[method] === 'function'
-          ? ctx.uiWorkspace
-          : (typeof ctx.workspaces?.[method] === 'function' ? ctx.workspaces : null)
-        if (owner === null) return false
-        try {
-          await owner[method](sessionId)
-          return true
-        } catch (_err) {
-          return false
-        }
+        ctx.effect(() => shortcutsService.register({
+          id: 'dsh-session-sidebar.search',
+          label: () => ctx.locale.bind(LOCALE_NS)('search.label'),
+          aliases: ['find session', 'search conversations', '搜索会话'],
+          defaults: Object.fromEntries(['desktop:macos', 'desktop:windows', 'desktop:linux', 'web:macos', 'web:windows']
+            .map((target) => [target, { code: 'KeyK', modifiers: ['primary', 'shift'] }])),
+          regions: ['page', 'editable'],
+          modals: ['sidebar'],
+          resolve: () => ({ status: 'handled', run: () => searchRequests.set((n) => n + 1) }),
+        }), `${PLUGIN_ID}: search shortcut`)
+        ctx.effect(() => shortcutsService.register({
+          id: 'dsh-session-sidebar.toggle-pin',
+          label: () => ctx.locale.bind(LOCALE_NS)('nav.togglePin'),
+          aliases: ['pin chat', 'unpin chat', '置顶会话'],
+          defaults: Object.fromEntries(['desktop:macos', 'desktop:windows', 'desktop:linux', 'web:macos', 'web:windows']
+            .map((target) => [target, { code: 'KeyP', modifiers: ['primary', 'alt'] }])),
+          regions: ['page', 'editable'],
+          modals: ['sidebar'],
+          resolve: () => {
+            if (ctx.layout?.panelInfo?.getSnapshot()?.activePanelId) return { status: 'pass' }
+            const summaries = ctx.sessions.list?.getSnapshot()?.byId ?? {}
+            const row = Object.values(summaries).find((item) => (item.retainedBy?.mainView ?? 0) > 0 && !item.blank)
+            const view = ctx.workspaces.list?.getSnapshot()
+            if (!row || !view || view.archivedSessionIds.includes(row.id)) return { status: 'pass' }
+            return { status: 'handled', run: () => {
+              const { pinMode, defaultPinTarget } = hostStore.getSnapshot()
+              if (view.pinnedSessionIds.includes(row.id)) operations.unpin(row.id)
+              else if (pinMode === 'workspace' || (pinMode === 'hybrid' && defaultPinTarget === 'workspace')) operations.pinInWorkspace(row.id)
+              else operations.pinToSpace(row.id)
+            } }
+          },
+        }), `${PLUGIN_ID}: pin shortcut`)
       }
 
       const operations = {
-        pinToSpace: async (sessionId) => {
-          const prev = hostStore.getSnapshot()
-          await callPinService('pinSession', sessionId)
-          return callHostAction('pin_space', { sessionId }, (s) => ({
-            ...s,
-            revision: (s.revision ?? 0) + 1,
-            pinScopes: { ...s.pinScopes, [sessionId]: 'space' },
-            spaceOrder: [sessionId, ...(s.spaceOrder ?? []).filter((id) => id !== sessionId)],
-          })).then((r) => {
-            if (!r?.ok) hostStore.set(prev)
-            return r
-          })
+        pinToSpace: (sessionId) => callHostAction('pin_space', { sessionId }, (state) => ({
+          ...state,
+          pinScopes: { ...state.pinScopes, [sessionId]: 'space' },
+          spaceOrder: state.pinScopes[sessionId] === 'space'
+            ? state.spaceOrder : [sessionId, ...state.spaceOrder.filter((id) => id !== sessionId)],
+        })),
+        pinInWorkspace: (sessionId) => callHostAction('pin_workspace', { sessionId }, (state) => ({
+          ...state,
+          pinScopes: { ...state.pinScopes, [sessionId]: 'workspace' },
+          spaceOrder: state.spaceOrder.filter((id) => id !== sessionId),
+        })),
+        unpin: (sessionId) => callHostAction('unpin', { sessionId }, (state) => {
+          const pinScopes = { ...state.pinScopes }
+          delete pinScopes[sessionId]
+          return { ...state, pinScopes, spaceOrder: state.spaceOrder.filter((id) => id !== sessionId) }
+        }),
+        reorderSpacePins: (sessionIds) => callHostAction('reorder_space_pins', { sessionIds },
+          (state) => ({ ...state, spaceOrder: sessionIds })),
+        setPinConfig: (patch) => callHostAction('set_pin_config', patch, (state) => ({ ...state, ...patch })),
+        markRead: (sessionId, ts = Date.now(), quiet = false) => callHostAction('mark_read', { sessionId, timestamp: ts },
+          (state) => {
+            const forceUnread = { ...state.forceUnread }
+            delete forceUnread[sessionId]
+            return { ...state, readAt: { ...state.readAt, [sessionId]: Math.max(state.readAt[sessionId] ?? 0, ts) }, forceUnread }
+          }, quiet),
+        markUnread: (sessionId) => callHostAction('mark_unread', { sessionId },
+          (state) => ({ ...state, forceUnread: { ...state.forceUnread, [sessionId]: true } })),
+        markAllRead: () => {
+          const at = Date.now()
+          return callHostAction('mark_all_read', {}, (state) => ({ ...state, allReadAt: at, forceUnread: {} }))
         },
-        pinInWorkspace: async (sessionId) => {
-          const prev = hostStore.getSnapshot()
-          await callPinService('pinSession', sessionId)
-          return callHostAction('pin_workspace', { sessionId }, (s) => ({
-            ...s,
-            revision: (s.revision ?? 0) + 1,
-            pinScopes: { ...s.pinScopes, [sessionId]: 'workspace' },
-            spaceOrder: (s.spaceOrder ?? []).filter((id) => id !== sessionId),
-          })).then((r) => {
-            if (!r?.ok) hostStore.set(prev)
-            return r
-          })
+        setActivityPrefs: (patch) => callHostAction('set_activity_prefs', patch,
+          (state) => ({ ...state, activityPrefs: { ...state.activityPrefs, ...patch } })),
+        setAppearance: (patch) => {
+          const clean = { ...patch }
+          for (const key of APPEARANCE_COLOR_KEYS) {
+            if (!Object.hasOwn(clean, key)) continue
+            const color = normalizeAccent(clean[key])
+            if (color || clean[key] === '' || clean[key] === null) clean[key] = color
+            else delete clean[key]
+          }
+          return callHostAction('set_appearance', { appearance: clean }, (state) => ({
+            ...state, appearance: { ...DEFAULT_APPEARANCE, ...state.appearance, ...clean },
+          }))
         },
-        unpin: async (sessionId) => {
-          await callPinService('unpinSession', sessionId)
-          return callHostAction('unpin', { sessionId }, (s) => {
-            const nextScopes = { ...s.pinScopes }
-            delete nextScopes[sessionId]
-            return {
-              ...s,
-              revision: (s.revision ?? 0) + 1,
-              pinScopes: nextScopes,
-              spaceOrder: (s.spaceOrder ?? []).filter((id) => id !== sessionId),
-            }
-          })
-        },
-        reorderSpacePins: (sessionIds) => callHostAction(
-          'reorder_space_pins',
-          { sessionIds },
-          (s) => ({ ...s, revision: (s.revision ?? 0) + 1, spaceOrder: sessionIds }),
-        ),
-        setPinConfig: (patch) => callHostAction(
-          'set_pin_config',
-          patch,
-          (s) => ({ ...s, ...patch, revision: (s.revision ?? 0) + 1 }),
-        ),
-        markRead: (sessionId, ts = Date.now()) => callHostAction(
-          'mark_read',
-          { sessionId, timestamp: ts },
-          (s) => {
-            const nextForce = { ...s.forceUnread }
-            delete nextForce[sessionId]
-            return {
-              ...s,
-              revision: (s.revision ?? 0) + 1,
-              readAt: { ...s.readAt, [sessionId]: Math.max(s.readAt?.[sessionId] ?? 0, ts) },
-              forceUnread: nextForce,
-            }
-          },
-        ),
-        markUnread: (sessionId) => callHostAction(
-          'mark_unread',
-          { sessionId },
-          (s) => ({
-            ...s,
-            revision: (s.revision ?? 0) + 1,
-            forceUnread: { ...s.forceUnread, [sessionId]: true },
-          }),
-        ),
-        markAllRead: (sessionIds) => {
-          const now = Date.now()
-          return callHostAction('mark_all_read', { sessionIds }, (s) => {
-            const nextRead = { ...s.readAt }
-            for (const id of sessionIds ?? []) {
-              nextRead[id] = Math.max(nextRead[id] ?? 0, now)
-            }
-            return {
-              ...s,
-              revision: (s.revision ?? 0) + 1,
-              baselineAt: Math.max(s.baselineAt ?? 0, now),
-              readAt: nextRead,
-              forceUnread: {},
-            }
-          })
-        },
-        setActivityPrefs: (patch) => callHostAction(
-          'set_activity_prefs',
-          patch,
-          (s) => ({
-            ...s,
-            revision: (s.revision ?? 0) + 1,
-            activityPrefs: { ...s.activityPrefs, ...patch },
-          }),
-        ),
+        setAccent: (accent) => operations.setAppearance({ accent }),
         archiveSessionWithConfirm: (sessionId, displayTitle, t) => {
           ctx.uiWorkspace.archiveSession(sessionId).then(() => {
             showToast(t('toast.archived'))
@@ -2550,6 +3559,17 @@ window.__ModuleLoader__.load({
 
       const closePopover = () => {
         overlayStore.set((cur) => (cur.popover === null ? cur : { ...cur, popover: null }))
+      }
+
+      // The plugin's own settings surface: appearance lives here, while the accent
+      // shortcut stays in DSH Settings → General for discoverability.
+      const openAppearanceModal = () => {
+        overlayStore.set((cur) => ({
+          ...cur,
+          popover: null,
+          tooltip: null,
+          modal: { kind: 'appearance' },
+        }))
       }
 
       const openPopover = (id, anchorEl, render, align = 'end', width = 224) => {
@@ -2601,7 +3621,7 @@ window.__ModuleLoader__.load({
         const popoverRef = useRef(null)
 
         // Menus read host/view state at render time; repaint them when it changes.
-        const hostRevision = useMiniStore(hostStore, (s) => s.revision)
+        const hostRevision = useMiniStore(hostStore)
         const viewSignature = useMiniStore(
           uiStore,
           (s) => `${s.activityOpen}:${s.archivedFilter}:${s.groupBy}:${s.orderBy}`,
@@ -2611,9 +3631,23 @@ window.__ModuleLoader__.load({
         useEffect(() => {
           if (!overlay.popover && !overlay.modal) return undefined
           const onKeyDown = (e) => {
-            if (e.key === 'Escape') {
-              if (overlay.popover) closePopover()
-              else if (overlay.modal) overlayStore.set((c) => ({ ...c, modal: null }))
+            if (e.key === 'Escape' && !e.isComposing && (overlay.popover || overlay.modal)) {
+              e.preventDefault()
+              if (overlay.popover) {
+                closePopover()
+                overlay.popover.anchorEl?.focus()
+              } else {
+                overlayStore.set((c) => ({ ...c, modal: null }))
+              }
+            } else if (overlay.popover && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) &&
+              popoverRef.current?.contains(document.activeElement)) {
+              const items = [...popoverRef.current.querySelectorAll('[role="menuitem"]:not(:disabled)')]
+              if (items.length === 0) return
+              const current = items.indexOf(document.activeElement)
+              const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+                : (current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+              e.preventDefault()
+              items[next]?.focus()
             }
           }
           const onPointerDown = (e) => {
@@ -2637,6 +3671,9 @@ window.__ModuleLoader__.load({
             document.removeEventListener('scroll', onScroll, true)
           }
         }, [overlay.popover, overlay.modal])
+        useLayoutEffect(() => {
+          if (overlay.popover) popoverRef.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
+        }, [overlay.popover])
 
         const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
 
@@ -2653,7 +3690,7 @@ window.__ModuleLoader__.load({
               role: 'menu',
               className: 'dshAp_popover',
               'data-sig': popoverSignature,
-              style: { left: `${pos.left}px`, top: `${pos.top}px`, minWidth: `${overlay.popover.width ?? 214}px` },
+              style: { ...pos, overflowY: 'auto' },
               onClick: (e) => e.stopPropagation(),
             }, overlay.popover.render(closePopover))
           })(),
@@ -2720,10 +3757,27 @@ window.__ModuleLoader__.load({
         const [dirState, setDirState] = useState({ path: undefined, entries: [], parent: null, loading: false })
         const inputRef = useRef(null)
 
+        // Appearance panel state. Declared for every modal so the hook order never
+        // depends on `modal.kind`.
+        const appearance = useMiniStore(hostStore, (s) => s?.appearance ?? DEFAULT_APPEARANCE)
+        const [paletteId, setPaletteId] = useState(ACCENT_PALETTES[0].id)
+        const [cssDraft, setCssDraft] = useState('')
+        const [cssNote, setCssNote] = useState(null)
+        const colorInputRef = useRef(null)
+        const pickerKeyRef = useRef('accent')
+        const colorTimerRef = useRef(null)
+        const pendingColorRef = useRef(null)
+
         useLayoutEffect(() => {
           setDraft(modal.initialTitle ?? '')
           setBusy(false)
           setError(null)
+          if (modal.kind === 'appearance') {
+            const current = hostStore.getSnapshot()?.appearance ?? DEFAULT_APPEARANCE
+            setCssDraft(current.cssVars ?? '')
+            setCssNote(null)
+            setPaletteId(ACCENT_PALETTES[0].id)
+          }
           if (modal.kind === 'rename-ws' || modal.kind === 'rename-session') {
             setTimeout(() => {
               inputRef.current?.focus()
@@ -2731,6 +3785,17 @@ window.__ModuleLoader__.load({
             }, 20)
           }
         }, [modal])
+
+        // A colour the picker already previewed must not be dropped when the panel
+        // closes before the debounce fires.
+        useEffect(() => () => {
+          if (colorTimerRef.current) {
+            clearTimeout(colorTimerRef.current)
+            colorTimerRef.current = null
+            const pending = pendingColorRef.current
+            if (pending) operations.setAppearance({ [pending.key]: pending.value })
+          }
+        }, [])
 
         useEffect(() => {
           if (modal.kind !== 'browse-dir') return undefined
@@ -2749,6 +3814,248 @@ window.__ModuleLoader__.load({
           loadDir(undefined)
           return () => { active = false }
         }, [modal])
+
+        if (modal.kind === 'appearance') {
+          const a = { ...DEFAULT_APPEARANCE, ...appearance }
+          const palette = ACCENT_PALETTES.find((p) => p.id === paletteId) ?? ACCENT_PALETTES[0]
+          const brandHex = readBrandColor() || '#4176E6'
+          const activeAccent = a.accent.toUpperCase()
+          const customAccent = a.accent !== '' && !ACCENT_PRESETS.some((preset) => preset.hex === activeAccent)
+
+          const commit = (patch) => operations.setAppearance(patch)
+
+          // The native picker reports every drag frame; debounce the write so one
+          // gesture is one Host mutation, and flush on blur/unmount.
+          const stagePickerColor = (value) => {
+            const normalized = normalizeAccent(value)
+            if (normalized === '') return
+            pendingColorRef.current = { key: pickerKeyRef.current, value: normalized }
+            if (colorTimerRef.current) clearTimeout(colorTimerRef.current)
+            colorTimerRef.current = setTimeout(() => {
+              colorTimerRef.current = null
+              const pending = pendingColorRef.current
+              if (pending) commit({ [pending.key]: pending.value })
+            }, 320)
+          }
+
+          const flushPickerColor = () => {
+            if (!colorTimerRef.current) return
+            clearTimeout(colorTimerRef.current)
+            colorTimerRef.current = null
+            const pending = pendingColorRef.current
+            if (pending) commit({ [pending.key]: pending.value })
+          }
+
+          const openPicker = (key) => {
+            pickerKeyRef.current = key
+            const input = colorInputRef.current
+            if (!input) return
+            const current = key === 'pending'
+              ? (a.pending || '#F59E0B')
+              : (a[key] || a.accent || brandHex)
+            input.value = (current || '#4176E6').toLowerCase()
+            input.click()
+          }
+
+          const segmented = (value, options, onPick) => h('div', { className: 'dshAp_segmented' },
+            options.map((opt) => h('button', {
+              key: opt.value,
+              type: 'button',
+              className: `dshAp_segment${value === opt.value ? ' dshAp_segmentActive' : ''}`,
+              'aria-pressed': value === opt.value,
+              onClick: () => onPick(opt.value),
+            }, t(opt.labelKey))),
+          )
+
+          const stateRow = (key) => {
+            const label = t(`appearance.state.${key}`)
+            const auto = a[key] === ''
+            return h('div', { className: 'dshAp_stateRow', key },
+              h('span', { className: 'dshAp_stateLabel' }, label),
+              h('button', {
+                type: 'button',
+                className: `dshAp_chip${auto ? ' dshAp_chipActive' : ''}`,
+                'aria-pressed': auto,
+                onClick: () => commit({ [key]: '' }),
+              }, t('appearance.state.auto')),
+              h('button', {
+                type: 'button',
+                className: 'dshAp_swatch',
+                style: { background: appearanceColorCss(key) },
+                title: label,
+                'aria-label': label,
+                onClick: () => openPicker(key),
+              }),
+              h(HexField, {
+                value: a[key],
+                placeholder: auto ? t('appearance.state.auto') : '#RRGGBB',
+                ariaLabel: label,
+                onCommit: (value) => commit({ [key]: value }),
+              }),
+            )
+          }
+
+          return h('div', { className: 'dshAp_modalBackdrop', onClick: onClose },
+            h('div', {
+              className: 'dshAp_modalCard dshAp_appearanceCard',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': t('appearance.title'),
+              onClick: (e) => e.stopPropagation(),
+            },
+              h('div', { className: 'dshAp_appearanceHead' },
+                h('h3', { className: 'dshAp_modalTitle' }, t('appearance.title')),
+                h('button', {
+                  type: 'button',
+                  className: 'dshAp_iconBtn',
+                  'aria-label': t('appearance.done'),
+                  onClick: onClose,
+                }, h(IconClose, { size: 13 })),
+              ),
+              h('div', { className: 'dshAp_appearanceBody' },
+                h('section', { className: 'dshAp_appearanceSection' },
+                  h('div', { className: 'dshAp_appearanceSectionTitle' }, t('appearance.section.accent')),
+                  h('div', { className: 'dshAp_paletteTabs' },
+                    ACCENT_PALETTES.map((entry) => h('button', {
+                      key: entry.id,
+                      type: 'button',
+                      className: `dshAp_paletteTab${entry.id === palette.id ? ' dshAp_paletteTabActive' : ''}`,
+                      'aria-pressed': entry.id === palette.id,
+                      onClick: () => setPaletteId(entry.id),
+                    }, t(entry.labelKey))),
+                    h(HexField, {
+                      value: a.accent,
+                      placeholder: a.accent === '' ? t('appearance.accent.follow') : '#RRGGBB',
+                      ariaLabel: t('appearance.accent.hex'),
+                      onCommit: (value) => commit({ accent: value }),
+                    }),
+                  ),
+                  h('div', { className: 'dshAp_swatchRow' },
+                    h('button', {
+                      type: 'button',
+                      className: `dshAp_swatch dshAp_swatchFollow${a.accent === '' ? ' dshAp_swatchActive' : ''}`,
+                      style: { background: 'var(--dsw-alias-brand-primary)' },
+                      title: `${t('appearance.accent.follow')} · ${brandHex}`,
+                      'aria-label': t('appearance.accent.follow'),
+                      'aria-pressed': a.accent === '',
+                      onClick: () => commit({ accent: '' }),
+                    }, a.accent === ''
+                      ? h('span', { style: { color: 'var(--dsw-alias-bg-base)', display: 'inline-flex' } }, h(IconCheck, { size: 13 }))
+                      : null),
+                    palette.colors.map((hex) => h('button', {
+                      key: hex,
+                      type: 'button',
+                      className: `dshAp_swatch${activeAccent === hex ? ' dshAp_swatchActive' : ''}`,
+                      style: { background: hex },
+                      title: hex,
+                      'aria-label': `${t('appearance.preset')} ${hex}`,
+                      'aria-pressed': activeAccent === hex,
+                      onClick: () => commit({ accent: hex }),
+                    }, activeAccent === hex
+                      ? h('span', { style: { color: accentContrast(hex), display: 'inline-flex' } }, h(IconCheck, { size: 13 }))
+                      : null)),
+                    h('button', {
+                      type: 'button',
+                      className: `dshAp_swatch dshAp_swatchCustom${customAccent ? ' dshAp_swatchActive' : ''}`,
+                      title: t('appearance.accent.custom'),
+                      'aria-label': t('appearance.accent.custom'),
+                      'aria-pressed': customAccent,
+                      onClick: () => openPicker('accent'),
+                    }),
+                  ),
+                ),
+                h('section', { className: 'dshAp_appearanceSection' },
+                  h('div', { className: 'dshAp_appearanceSectionTitle' }, t('appearance.section.states')),
+                  h('div', { className: 'dshAp_appearanceHint' }, t('appearance.states.hint')),
+                  ['unread', 'pinned', 'running', 'pending'].map((key) => stateRow(key)),
+                ),
+                h('section', { className: 'dshAp_appearanceSection' },
+                  h('div', { className: 'dshAp_appearanceSectionTitle' }, t('appearance.section.details')),
+                  h('div', { className: 'dshAp_optionRow' },
+                    h('span', { className: 'dshAp_optionLabel' }, t('appearance.detail.intensity')),
+                    segmented(a.intensity, [
+                      { value: 'soft', labelKey: 'appearance.intensity.soft' },
+                      { value: 'standard', labelKey: 'appearance.intensity.standard' },
+                      { value: 'strong', labelKey: 'appearance.intensity.strong' },
+                    ], (value) => commit({ intensity: value })),
+                  ),
+                  h('div', { className: 'dshAp_optionRow' },
+                    h('span', { className: 'dshAp_optionLabel' }, t('appearance.detail.density')),
+                    segmented(a.density, [
+                      { value: 'compact', labelKey: 'appearance.density.compact' },
+                      { value: 'standard', labelKey: 'appearance.density.standard' },
+                      { value: 'comfortable', labelKey: 'appearance.density.comfortable' },
+                    ], (value) => commit({ density: value })),
+                  ),
+                  h('div', { className: 'dshAp_optionRow' },
+                    h('span', { className: 'dshAp_optionLabel' }, t('appearance.detail.tintPriority')),
+                    h('button', {
+                      type: 'button',
+                      role: 'switch',
+                      className: `dshAp_switch${a.tintPriority ? ' dshAp_switchOn' : ''}`,
+                      'aria-checked': a.tintPriority,
+                      'aria-label': t('appearance.detail.tintPriority'),
+                      onClick: () => commit({ tintPriority: !a.tintPriority }),
+                    }),
+                  ),
+                ),
+                h('section', { className: 'dshAp_appearanceSection' },
+                  h('div', { className: 'dshAp_appearanceSectionTitle' }, t('appearance.section.advanced')),
+                  h('div', { className: 'dshAp_appearanceHint' }, t('appearance.advanced.hint')),
+                  h('textarea', {
+                    className: 'dshAp_cssInput',
+                    value: cssDraft,
+                    spellCheck: false,
+                    placeholder: '--dshAp-accent: #7C3AED;',
+                    onChange: (e) => {
+                      setCssDraft(e.target.value)
+                      setCssNote(null)
+                    },
+                  }),
+                  h('div', { className: 'dshAp_advancedActions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'dshAp_btn',
+                      onClick: () => {
+                        const { entries, rejected } = parseCustomVars(cssDraft)
+                        commit({ cssVars: cssDraft })
+                        setCssNote(rejected.length > 0
+                          ? { kind: 'error', text: t('appearance.advanced.invalid', { list: rejected.slice(0, 3).join(' / ') }) }
+                          : { kind: 'ok', text: t('appearance.advanced.applied', { n: entries.length }) })
+                      },
+                    }, t('appearance.advanced.apply')),
+                    h('button', {
+                      type: 'button',
+                      className: 'dshAp_btn',
+                      onClick: () => {
+                        setCssDraft('')
+                        setCssNote(null)
+                        commit({ cssVars: '' })
+                      },
+                    }, t('appearance.advanced.clear')),
+                  ),
+                  cssNote && h('div', {
+                    className: cssNote.kind === 'error' ? 'dshAp_modalError' : 'dshAp_appearanceHint',
+                    role: cssNote.kind === 'error' ? 'alert' : undefined,
+                  }, cssNote.text),
+                ),
+                h('input', {
+                  ref: colorInputRef,
+                  type: 'color',
+                  className: 'dshAp_colorInput',
+                  defaultValue: '#4176e6',
+                  tabIndex: -1,
+                  'aria-hidden': 'true',
+                  onChange: (e) => stagePickerColor(e.target.value),
+                  onBlur: flushPickerColor,
+                }),
+              ),
+              h('div', { className: 'dshAp_modalFooter' },
+                h('button', { type: 'button', className: 'dshAp_btn dshAp_btnPrimary', onClick: onClose }, t('appearance.done')),
+              ),
+            ),
+          )
+        }
 
         if (modal.kind === 'rename-ws' || modal.kind === 'rename-session') {
           const isWs = modal.kind === 'rename-ws'
@@ -3016,8 +4323,16 @@ window.__ModuleLoader__.load({
           },
           onMouseEnter: marquee.enter,
           onMouseLeave: marquee.leave,
+          onContextMenu: node.blank ? undefined : (e) => {
+            e.preventDefault()
+            onOpenMenu(e.currentTarget)
+          },
           onKeyDown: (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (e.target !== e.currentTarget) return
+            if (!node.blank && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
+              e.preventDefault()
+              onOpenMenu(e.currentTarget)
+            } else if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault()
               onOpen()
             }
@@ -3040,7 +4355,7 @@ window.__ModuleLoader__.load({
             node.activeRun
               ? h(IconSpinner, { size: 13, accent: true })
               : h('span', null, formatRelativeTime(node.updatedAt, now, t)),
-            node.pinScope === 'workspace' && !showWorkspaceBadge && !node.archived && h(IconPin, { size: 12.5, filled: true }),
+            node.pinScope === 'workspace' && !showWorkspaceBadge && !node.archived && h('span', { className: 'dshAp_pinGlyph' }, h(IconPin, { size: 12.5, filled: true })),
           ),
           !node.blank && h('span', {
             className: 'dshAp_rowHoverActions',
@@ -3097,6 +4412,7 @@ window.__ModuleLoader__.load({
           useSessions,
           useSessionStatus,
           usePanelInfo,
+          useSectionScroller,
           t,
         } = props
 
@@ -3105,23 +4421,64 @@ window.__ModuleLoader__.load({
         const activePopoverId = useMiniStore(overlayStore, (s) => s.popover?.id ?? null)
         const scheduledIds = useMiniStore(scheduledSessionsStore, (s) => s.ids)
 
-        const list = (useSessions ? useSessions((s) => s) : null) ?? { ids: [], byId: {}, projectionsBySession: {} }
-        const statuses = (useSessionStatus ? useSessionStatus((s) => s) : null) ?? new Map()
-        const panelActive = usePanelInfo ? usePanelInfo((info) => info?.activePanelId !== null) : false
-        const storedWorkspaces = (useWorkspaces ? useWorkspaces((s) => s?.items) : null) ?? []
-        const archivedSessionIds = (useWorkspaces ? useWorkspaces((s) => s?.archivedSessionIds) : null) ?? []
-        const pinnedSessionIds = (useWorkspaces ? useWorkspaces((s) => s?.pinnedSessionIds) : null) ?? []
+        const scrollSection = useSectionScroller?.()
+        const list = (useSessions ? useSessions((s) => s) : null) ?? EMPTY_LIST
+        const statuses = (useSessionStatus ? useSessionStatus((s) => s) : null) ?? EMPTY_STATUS
+        const panelActive = usePanelInfo ? usePanelInfo((info) => Boolean(info?.activePanelId)) : false
+        const storedWorkspaces = (useWorkspaces ? useWorkspaces((s) => s?.items) : null) ?? EMPTY_ITEMS
+        const archivedSessionIds = (useWorkspaces ? useWorkspaces((s) => s?.archivedSessionIds) : null) ?? EMPTY_ITEMS
+        const pinnedSessionIds = (useWorkspaces ? useWorkspaces((s) => s?.pinnedSessionIds) : null) ?? EMPTY_ITEMS
 
         const [searchOpen, setSearchOpen] = useState(false)
         const [query, setQuery] = useState('')
+        const [activityFilter, setActivityFilter] = useState('all')
+        const [activityLimit, setActivityLimit] = useState(ACTIVITY_PAGE_SIZE)
         const [remoteSearch, setRemoteSearch] = useState({ query: '', status: 'idle', items: [], hasMore: false })
         const [watermarks, setWatermarks] = useState({})
         const [dragSession, setDragSession] = useState(null)
         const [dragWorkspace, setDragWorkspace] = useState(null)
 
         const searchInputRef = useRef(null)
+        const searchTriggerRef = useRef(null)
+        const searchResultsRef = useRef(null)
+        const searchRequest = useMiniStore(searchRequests)
+        const handledSearchRequest = useRef(0)
         const hydratedProjectionsRef = useRef(new Set())
+        const hydrationTaskRef = useRef(Promise.resolve())
         const prevMainRef = useRef(null)
+        const autoRead = useRef(null)
+        const previousActivityOpen = useRef(false)
+
+        const openSearch = useCallback((trigger) => {
+          hideTooltip()
+          searchTriggerRef.current = trigger ?? document.activeElement
+          if (!wide) expandSidebar?.()
+          setSearchOpen(true)
+          searchInputRef.current?.focus()
+        }, [wide, expandSidebar])
+
+        const closeSearch = useCallback(() => {
+          setQuery('')
+          setSearchOpen(false)
+          searchTriggerRef.current?.focus()
+        }, [])
+        const bindScrollArea = useCallback((node) => {
+          searchResultsRef.current = node
+          scrollSection?.bindScrollerRef(node)
+        }, [scrollSection])
+
+        useEffect(() => {
+          if (searchRequest === handledSearchRequest.current) return
+          handledSearchRequest.current = searchRequest
+          openSearch()
+        }, [searchRequest, openSearch])
+        useEffect(() => {
+          if (searchOpen && wide) searchInputRef.current?.focus()
+        }, [searchOpen, wide])
+        useEffect(() => {
+          if (ui.activityOpen && !previousActivityOpen.current && !wide) expandSidebar?.()
+          previousActivityOpen.current = ui.activityOpen
+        }, [ui.activityOpen, wide, expandSidebar])
 
         // Keep relative timestamps fresh while idle.
         const [now, setNow] = useState(() => Date.now())
@@ -3160,19 +4517,26 @@ window.__ModuleLoader__.load({
         // Auto-mark main session as read when viewed or when a turn finishes while viewing it
         const mainProjEndAt = mainId ? (list?.projectionsBySession?.[mainId]?.values?.[PROJECTION_KEY]?.lastTurnEndAt ?? 0) : 0
         const mainUpdatedAt = mainSessionSummary?.updatedAt ?? 0
+        const mainNativeUnread = statuses.get(selectedSessionId)?.completionUnread === true
         useEffect(() => {
-          if (!selectedSessionId) return
+          if (mainProjEndAt > 0) syncFromHost()
+        }, [mainId, mainProjEndAt])
+        useEffect(() => {
+          if (!selectedSessionId) {
+            prevMainRef.current = null
+            autoRead.current = null
+            return
+          }
           const justSwitched = prevMainRef.current !== selectedSessionId
           prevMainRef.current = selectedSessionId
-          const readMark = hostState.readAt?.[selectedSessionId] ?? 0
+          const readMark = Math.max(hostState.readAt?.[selectedSessionId] ?? 0, hostState.allReadAt ?? 0)
           const forced = hostState.forceUnread?.[selectedSessionId] === true
-          const targetTs = Math.max(mainUpdatedAt, mainProjEndAt)
-          if (justSwitched && forced) {
-            operations.markRead(selectedSessionId, Math.max(Date.now(), targetTs))
-          } else if (targetTs > 0 && targetTs > readMark) {
-            operations.markRead(selectedSessionId, Math.max(Date.now(), targetTs))
-          }
-        }, [selectedSessionId, mainUpdatedAt, mainProjEndAt, hostState.readAt, hostState.forceUnread])
+          const targetTs = mainNativeUnread ? Math.max(mainUpdatedAt, mainProjEndAt) : mainProjEndAt
+          if (forced ? !justSwitched : targetTs <= readMark) return
+          if (autoRead.current?.id === selectedSessionId && autoRead.current.ts === targetTs && !justSwitched) return
+          autoRead.current = { id: selectedSessionId, ts: targetTs }
+          operations.markRead(selectedSessionId, Math.max(Date.now(), targetTs), true)
+        }, [selectedSessionId, mainUpdatedAt, mainProjEndAt, mainNativeUnread, hostState.readAt, hostState.forceUnread, hostState.allReadAt])
 
         // Ensure currently active session's workspace is permanently recorded as expanded
         useEffect(() => {
@@ -3191,28 +4555,32 @@ window.__ModuleLoader__.load({
           syncFromHost()
           if (typeof ctx.sessions?.refreshProjections !== 'function') return undefined
           let cancelled = false
-          const candidates = (list?.ids ?? [])
-            .filter((id) => {
-              const s = list?.byId?.[id]
-              if (!s || s.blank || s.origin === 'subagent') return false
-              if (hydratedProjectionsRef.current.has(id)) return false
-              const existing = list?.projectionsBySession?.[id]?.values?.[PROJECTION_KEY]
-                ?? s.projectionValues?.[PROJECTION_KEY]
-              return existing === undefined
-            })
-            .slice(0, 24)
-
-          ;(async () => {
+          // Serialize refreshes across close/reopen or list changes as well as
+          // within a batch. An in-flight request must finish before the next
+          // worker takes its snapshot, so failures remain eligible for retry.
+          const task = hydrationTaskRef.current.then(async () => {
+            if (cancelled) return
+            const candidates = (list?.ids ?? [])
+              .filter((id) => {
+                const s = list?.byId?.[id]
+                if (!s || s.blank || s.origin === 'subagent' || archivedSet.has(id)) return false
+                if (hydratedProjectionsRef.current.has(id)) return false
+                const existing = list?.projectionsBySession?.[id]?.values?.[PROJECTION_KEY]
+                  ?? s.projectionValues?.[PROJECTION_KEY]
+                return existing === undefined
+              })
             for (const sid of candidates) {
               if (cancelled) break
               hydratedProjectionsRef.current.add(sid)
               try {
-                await ctx.sessions.refreshProjections(sid)
-              } catch (_err) {}
+                const result = await ctx.sessions.refreshProjections(sid)
+                if (result?.ok === false) hydratedProjectionsRef.current.delete(sid)
+              } catch (_err) { hydratedProjectionsRef.current.delete(sid) }
             }
-          })()
+          })
+          hydrationTaskRef.current = task
           return () => { cancelled = true }
-        }, [ui.activityOpen, list?.ids?.length])
+        }, [ui.activityOpen, list?.ids])
 
         const workspaceBySession = useMemo(() => {
           const map = new Map()
@@ -3291,7 +4659,13 @@ window.__ModuleLoader__.load({
           archivedSet,
           pinnedSet,
           scheduledSet,
-          hostState,
+          hostState.pinMode,
+          hostState.defaultPinTarget,
+          hostState.pinScopes,
+          hostState.readAt,
+          hostState.forceUnread,
+          hostState.baselineAt,
+          hostState.allReadAt,
           workspaceBySession,
           selectedSessionId,
           t,
@@ -3301,17 +4675,19 @@ window.__ModuleLoader__.load({
           let runningCount = 0
           let unreadCount = 0
           let pendingCount = 0
+          let totalAttention = 0
           for (const node of enrichedById.values()) {
             if (node.blank || node.archived) continue
             if (node.pendingKind) pendingCount += 1
             if (node.activeRun) runningCount += 1
-            else if (node.unread) unreadCount += 1
+            if (node.unread) unreadCount += 1
+            if (node.activeRun || node.unread || node.pendingKind) totalAttention += 1
           }
           return {
             runningCount,
             unreadCount,
             pendingCount,
-            totalAttention: runningCount + unreadCount + pendingCount,
+            totalAttention,
           }
         }, [enrichedById])
 
@@ -3319,17 +4695,57 @@ window.__ModuleLoader__.load({
           const node = enrichedById.get(sessionId)
           if (node?.archived) {
             showToast(t('toast.archivedNotOpenable'))
-            return
+            return false
           }
-          if (node && !node.blank) {
+          if (node?.unread) {
             operations.markRead(sessionId, Math.max(Date.now(), node.updatedAt, node.lastTurnEndAt))
           }
           ctx.uiWorkspace.openSession(sessionId)
+          return true
         }, [enrichedById, t])
+
+        const recentActivity = useMemo(() => ui.activityOpen
+          ? [...enrichedById.values()]
+            .filter((node) => !node.blank && !node.archived)
+            .sort((a, b) => Math.max(b.updatedAt, b.lastTurnEndAt) - Math.max(a.updatedAt, a.lastTurnEndAt))
+          : EMPTY_ITEMS, [ui.activityOpen, enrichedById])
+        // Menus, drag state and the minute clock repaint the view without
+        // changing its data. Keep filtering and sorting out of those renders.
+        const activityCollections = useMemo(() => {
+          if (!ui.activityOpen) return { sortedPriority: EMPTY_ITEMS, feedCandidates: EMPTY_ITEMS }
+          const prefs = hostState.activityPrefs
+          const allNodes = recentActivity.filter((node) => {
+            if (activityFilter === 'pending') return Boolean(node.pendingKind)
+            if (activityFilter === 'running') return node.activeRun
+            if (activityFilter === 'unread') return node.unread
+            return !prefs.unreadOnly || node.activeRun || node.pendingKind !== undefined || node.unread
+          })
+          const sortedPriority = prefs.showPrioritySection
+            ? allNodes.filter((n) => n.activeRun || n.pendingKind !== undefined || n.unread ||
+              (prefs.includePinnedInPriority && n.pinScope !== null) ||
+              (prefs.includeScheduledInPriority && n.scheduled)).sort((a, b) => {
+              if ((a.pendingKind !== undefined) !== (b.pendingKind !== undefined)) {
+                return a.pendingKind !== undefined ? -1 : 1
+              }
+              if (a.activeRun !== b.activeRun) return a.activeRun ? -1 : 1
+              if (a.unread !== b.unread) return a.unread ? -1 : 1
+              return Math.max(b.updatedAt, b.lastTurnEndAt) - Math.max(a.updatedAt, a.lastTurnEndAt)
+            })
+            : EMPTY_ITEMS
+          const priorityIds = new Set(sortedPriority.map((n) => n.id))
+          return { sortedPriority, feedCandidates: allNodes.filter((n) => !priorityIds.has(n.id)) }
+        }, [ui.activityOpen, recentActivity, activityFilter, hostState.activityPrefs])
+        const searchableByRecency = useMemo(() => searchOpen
+          ? [...enrichedById.values()]
+            .filter((node) => !node.blank &&
+              (ui.archivedFilter === 'show' || (ui.archivedFilter === 'only' ? node.archived : !node.archived)))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          : EMPTY_ITEMS, [searchOpen, enrichedById, ui.archivedFilter])
+        const searchableIds = useMemo(() => new Set(searchableByRecency.map((node) => node.id)), [searchableByRecency])
 
         const trimmedQuery = query.replaceAll('\0', '').slice(0, SEARCH_MAX_CHARS).trim()
         useEffect(() => {
-          if (trimmedQuery === '') {
+          if (!searchOpen || trimmedQuery === '') {
             setRemoteSearch({ query: '', status: 'idle', items: [], hasMore: false })
             return undefined
           }
@@ -3358,21 +4774,20 @@ window.__ModuleLoader__.load({
             window.clearTimeout(timer)
             controller.abort()
           }
-        }, [trimmedQuery])
+        }, [searchOpen, trimmedQuery])
 
         // Esc closes search unless a menu or dialog owns the key.
         useEffect(() => {
           if (!searchOpen) return undefined
           const onKeyDown = (e) => {
-            if (e.key !== 'Escape') return
+            if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
             const stage = overlayStore.getSnapshot()
             if (stage.modal !== null || stage.popover !== null) return
-            setQuery('')
-            setSearchOpen(false)
+            closeSearch()
           }
           document.addEventListener('keydown', onKeyDown)
           return () => document.removeEventListener('keydown', onKeyDown)
-        }, [searchOpen])
+        }, [searchOpen, closeSearch])
 
         const dragActive = dragSession !== null || dragWorkspace !== null
         useEffect(() => {
@@ -3550,7 +4965,6 @@ window.__ModuleLoader__.load({
                 hideTooltip()
                 uiStore.set((c) => {
                   const next = !c.activityOpen
-                  if (next && typeof expandSidebar === 'function') expandSidebar()
                   return { ...c, activityOpen: next }
                 })
               },
@@ -3566,12 +4980,7 @@ window.__ModuleLoader__.load({
               'aria-label': t('search.label'),
               onMouseEnter: (e) => showTooltip(e.currentTarget, t('search.label')),
               onMouseLeave: hideTooltip,
-              onClick: () => {
-                hideTooltip()
-                setSearchOpen(true)
-                if (typeof expandSidebar === 'function') expandSidebar()
-                setTimeout(() => searchInputRef.current?.focus(), 260)
-              },
+              onClick: (event) => openSearch(event.currentTarget),
             }, h(IconSearch, { size: 18 })),
             h('button', {
               type: 'button',
@@ -3584,13 +4993,26 @@ window.__ModuleLoader__.load({
                 triggerAddWorkspace(t)
               },
             }, h(IconPlus, { size: 18 })),
+            // Same `...` menu as the expanded header, so view, pin and
+            // appearance settings stay reachable from the collapsed rail.
+            h('button', {
+              type: 'button',
+              className: `dshAp_railBtn${activePopoverId === 'view-options' ? ' dshAp_railBtnActive' : ''}`,
+              'aria-label': t('viewOptions.label'),
+              onMouseEnter: (e) => showTooltip(e.currentTarget, t('viewOptions.label')),
+              onMouseLeave: hideTooltip,
+              onClick: (e) => {
+                hideTooltip()
+                openViewOptionsMenu(e.currentTarget)
+              },
+            }, h(IconDots, { size: 18 })),
           )
         }
 
-        const bellLabel = t(ui.activityOpen ? 'activity.close' : 'activity.open')
-
         // View & Pinning Options Menu (Dropdown)
-        const openViewOptionsMenu = (anchorEl) => {
+        // A hoisted declaration (not a `const`) so the collapsed rail, which
+        // returns before this line runs, can still open the same menu.
+        function openViewOptionsMenu(anchorEl) {
           openPopover('view-options', anchorEl, (dismiss) => {
             const curUi = uiStore.getSnapshot()
             const curHost = hostStore.getSnapshot()
@@ -3623,6 +5045,19 @@ window.__ModuleLoader__.load({
               dismiss()
             }
             return h(Fragment, null,
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'dshAp_menuItem',
+                onClick: () => {
+                  dismiss()
+                  openAppearanceModal()
+                },
+              },
+                h('span', { className: 'dshAp_menuItemIcon' }, h(IconPalette, {})),
+                h('span', { className: 'dshAp_menuItemText' }, t('menu.appearance')),
+              ),
+              h('div', { className: 'dshAp_menuSep' }),
               h('div', { className: 'dshAp_menuSectionLabel' }, t('pinMode.label')),
               h('button', { type: 'button', role: 'menuitem', className: 'dshAp_menuItem', onClick: () => pickPinMode('workspace') },
                 h('span', { className: 'dshAp_menuItemText' }, t('pinMode.workspace')),
@@ -3777,12 +5212,22 @@ window.__ModuleLoader__.load({
           openPopover('activity-options', anchorEl, (dismiss) => {
             const prefs = hostStore.getSnapshot().activityPrefs
             const curArchived = uiStore.getSnapshot().archivedFilter
-            const unreadIds = [...enrichedById.values()]
-              .filter((n) => !n.blank && !n.archived)
-              .map((n) => n.id)
             const hasUnread = activityStats.unreadCount > 0
 
             return h(Fragment, null,
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'dshAp_menuItem',
+                onClick: () => {
+                  dismiss()
+                  openAppearanceModal()
+                },
+              },
+                h('span', { className: 'dshAp_menuItemIcon' }, h(IconPalette, {})),
+                h('span', { className: 'dshAp_menuItemText' }, t('menu.appearance')),
+              ),
+              h('div', { className: 'dshAp_menuSep' }),
               h('div', { className: 'dshAp_menuSectionLabel' }, t('activity.menu.show')),
               h('button', {
                 type: 'button',
@@ -3828,7 +5273,7 @@ window.__ModuleLoader__.load({
                 disabled: !hasUnread,
                 onClick: () => {
                   dismiss()
-                  operations.markAllRead(unreadIds)
+                  operations.markAllRead()
                 },
               },
                 h('span', { className: 'dshAp_menuItemText' }, t('activity.menu.markAllRead')),
@@ -3941,38 +5386,13 @@ window.__ModuleLoader__.load({
         // ---------------------------------------------------------------------
         const renderActivityView = () => {
           const prefs = hostState.activityPrefs
-          const allNodes = [...enrichedById.values()]
-            .filter((n) => !n.blank && !n.archived)
-            .sort((a, b) => Math.max(b.updatedAt, b.lastTurnEndAt) - Math.max(a.updatedAt, a.lastTurnEndAt))
-
-          const isPriorityNode = (n) => {
-            if (n.activeRun || n.pendingKind !== undefined || n.unread) return true
-            if (prefs.includePinnedInPriority && n.pinScope !== null) return true
-            if (prefs.includeScheduledInPriority && n.scheduled) return true
-            return false
-          }
-
-          const priorityNodes = prefs.showPrioritySection
-            ? allNodes.filter(isPriorityNode).sort((a, b) => {
-              if (a.activeRun !== b.activeRun) return a.activeRun ? -1 : 1
-              if ((a.pendingKind !== undefined) !== (b.pendingKind !== undefined)) {
-                return a.pendingKind !== undefined ? -1 : 1
-              }
-              if (a.unread !== b.unread) return a.unread ? -1 : 1
-              return Math.max(b.updatedAt, b.lastTurnEndAt) - Math.max(a.updatedAt, a.lastTurnEndAt)
-            })
-            : []
-
-          const priorityIds = new Set(priorityNodes.map((n) => n.id))
-          const feedCandidates = allNodes.filter((n) => {
-            if (priorityIds.has(n.id)) return false
-            if (prefs.unreadOnly) return n.activeRun || n.pendingKind !== undefined || n.unread
-            return true
-          })
+          const { sortedPriority, feedCandidates } = activityCollections
+          const priorityNodes = sortedPriority.slice(0, activityLimit)
+          const hasMore = sortedPriority.length > activityLimit || feedCandidates.length > activityLimit
 
           const dateGroups = []
           const groupMap = new Map()
-          for (const node of feedCandidates) {
+          for (const node of feedCandidates.slice(0, activityLimit)) {
             const ts = Math.max(node.updatedAt, node.lastTurnEndAt)
             const bucket = formatActivityDateBucket(ts, now, t)
             let grp = groupMap.get(bucket.key)
@@ -4007,7 +5427,7 @@ window.__ModuleLoader__.load({
             prefs.showPrioritySection && h('div', { key: 'act:priority', className: 'dshAp_actSection' },
               h('div', {
                 'data-row-key': 'act:priority:header',
-                className: 'dshAp_actGroupTitle',
+                className: 'dshAp_actGroupTitle dshAp_actGroupTitleAccent',
               },
                 h('span', null, t('section.priority')),
                 h('button', {
@@ -4038,13 +5458,17 @@ window.__ModuleLoader__.load({
                     role: 'button',
                     tabIndex: 0,
                     onClick: () => handleOpenSession(node.id),
-                    onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenSession(node.id) } },
+                    onContextMenu: (e) => { e.preventDefault(); openSessionActionsMenu(node, e.currentTarget) },
+                    onKeyDown: (e) => {
+                      if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                      e.preventDefault()
+                      handleOpenSession(node.id)
+                    },
                   },
                     h('div', { className: 'dshAp_actTopLine' },
                       node.unread && !node.activeRun && h('span', { className: 'dshAp_dot dshAp_dotUnread' }),
                       node.pendingKind && h('span', { className: 'dshAp_dot dshAp_dotWarn' }),
                       h('span', { className: `dshAp_actTitle${node.unread ? ' dshAp_actTitleUnread' : ''}` }, node.title),
-                      h('span', { className: 'dshAp_actWsName' }, node.workspaceLabel),
                       node.activeRun && h(IconSpinner, { size: 14, accent: true }),
                       h('button', {
                         type: 'button',
@@ -4058,9 +5482,8 @@ window.__ModuleLoader__.load({
                     ),
                     h('div', { className: 'dshAp_actSubLine' },
                       h(IconFolder, { size: 12.5 }),
-                      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                        statusBadge ? `${node.workspaceLabel} · ${statusBadge}` : node.workspaceLabel,
-                      ),
+                      h('span', { className: 'dshAp_actWorkspace', title: node.workspaceLabel }, node.workspaceLabel),
+                      statusBadge && h('span', { className: 'dshAp_actStatus' }, statusBadge),
                     ),
                     node.snippet && !node.activeRun && h('div', { className: 'dshAp_actSnippet' }, node.snippet),
                   )
@@ -4071,7 +5494,7 @@ window.__ModuleLoader__.load({
             dateGroups.length === 0 && priorityNodes.length === 0
               ? h('div', { key: 'act:empty', 'data-row-key': 'act:empty', className: 'dshAp_emptyBlock' },
                 h(IconBell, { size: 22 }),
-                h('div', null, t(prefs.unreadOnly ? 'activity.empty' : 'activity.emptyAll')),
+                h('div', null, t(activityFilter !== 'all' ? 'activity.filter.empty' : prefs.unreadOnly ? 'activity.empty' : 'activity.emptyAll')),
               )
               : dateGroups.map((grp) => h('div', { key: grp.key, className: 'dshAp_actSection' },
                 h('div', {
@@ -4090,12 +5513,16 @@ window.__ModuleLoader__.load({
                     role: 'button',
                     tabIndex: 0,
                     onClick: () => handleOpenSession(node.id),
-                    onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenSession(node.id) } },
+                    onContextMenu: (e) => { e.preventDefault(); openSessionActionsMenu(node, e.currentTarget) },
+                    onKeyDown: (e) => {
+                      if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                      e.preventDefault()
+                      handleOpenSession(node.id)
+                    },
                   },
                     h('div', { className: 'dshAp_actTopLine' },
                       node.unread && !node.activeRun && h('span', { className: 'dshAp_dot dshAp_dotUnread' }),
                       h('span', { className: `dshAp_actTitle${node.unread ? ' dshAp_actTitleUnread' : ''}` }, node.title),
-                      h('span', { className: 'dshAp_actWsName' }, node.workspaceLabel),
                       node.activeRun && h(IconSpinner, { size: 13.5, accent: true }),
                       h('button', {
                         type: 'button',
@@ -4107,12 +5534,17 @@ window.__ModuleLoader__.load({
                         },
                       }, h(IconDots, { size: 14 })),
                     ),
-                    h('div', { className: 'dshAp_actSnippet' },
-                      node.snippet || formatRelativeTime(node.updatedAt, now, t),
-                    ),
+                    h('div', { className: 'dshAp_actSubLine' },
+                      h('span', { className: 'dshAp_actWorkspace', title: node.workspaceLabel }, node.workspaceLabel),
+                      h('span', { className: 'dshAp_actStatus' }, formatRelativeTime(node.updatedAt, now, t))),
+                    node.snippet && h('div', { className: 'dshAp_actSnippet' }, node.snippet),
                   )
                 }),
               )),
+            hasMore && h('button', {
+              type: 'button', className: 'dshAp_overflowBtn',
+              onClick: () => setActivityLimit((limit) => limit + ACTIVITY_PAGE_SIZE),
+            }, t('activity.more')),
           )
         }
 
@@ -4150,7 +5582,8 @@ window.__ModuleLoader__.load({
             .filter(Boolean)
 
           const renderTopPinSpace = showTopPinSpace && (spacePinNodes.length > 0 || hostState.alwaysShowPinSpace)
-          const spacePinSet = new Set(spacePinNodes.map((n) => n.id))
+          const orderedSpaceIds = spacePinNodes.map((node) => node.id)
+          const spacePinSet = new Set(orderedSpaceIds)
 
           const owningWsId = enrichedById.get(selectedSessionId)?.workspaceId
           const isGroupExpanded = (grp) => (Object.hasOwn(ui.groupExpansion, grp.key)
@@ -4158,7 +5591,9 @@ window.__ModuleLoader__.load({
             : (grp.workspaceId !== undefined && grp.workspaceId === owningWsId) || workspaces.length <= 6)
 
           // One derivation feeds the FLIP row keys and the rows alike.
+          const slicedGroups = new Map()
           const sliceVisible = (grp) => {
+            if (slicedGroups.has(grp.key)) return slicedGroups.get(grp.key)
             let autoReq = SESSION_WATERMARK_BASE
             let nonBlankIdx = 0
             for (const s of grp.sessions) {
@@ -4176,12 +5611,14 @@ window.__ModuleLoader__.load({
               count += 1
               return count <= wm
             })
-            return {
+            const result = {
               wm,
               visibleSessions,
               hiddenCount: grp.sessions.length - visibleSessions.length,
               manuallyRaised: stored > autoReq,
             }
+            slicedGroups.set(grp.key, result)
+            return result
           }
 
           const orderSessions = (ids) => {
@@ -4240,6 +5677,16 @@ window.__ModuleLoader__.load({
                 ),
             )
             : []
+          // Keep the complete order for search and drag operations while only
+          // mounting one page of ordinary rows. The current row remains visible
+          // even when it was opened from search beyond the current page.
+          let nonBlankFlatCount = 0
+          const visibleFlatNodes = flatNodes.filter((node) => {
+            if (node.blank) return true
+            nonBlankFlatCount += 1
+            return nonBlankFlatCount <= ui.flatLimit || node.id === selectedSessionId
+          })
+          const hiddenFlatCount = flatNodes.length - visibleFlatNodes.length
 
           // Grouped workspace items
           const accountedSet = new Set(workspaces.flatMap((ws) => ws.sessionIds ?? []))
@@ -4310,7 +5757,8 @@ window.__ModuleLoader__.load({
           if (flatMode) {
             rowKeys.push('flat:header')
             if (ui.projectsExpanded) {
-              for (const n of flatNodes) rowKeys.push(`session:flat:${n.id}`)
+              for (const n of visibleFlatNodes) rowKeys.push(`session:flat:${n.id}`)
+              if (hiddenFlatCount > 0 || ui.flatLimit > FLAT_PAGE_SIZE) rowKeys.push('overflow:flat')
               if (flatNodes.length === 0) rowKeys.push('empty:flat')
             }
           } else {
@@ -4328,37 +5776,7 @@ window.__ModuleLoader__.load({
             uiStore.set((c) => ({ ...c, projectsExpanded: !c.projectsExpanded }))
           }
 
-          // Bell + search live on whichever header is visible, never twice.
           const headerActions = h('div', { className: 'dshAp_projectsHeaderActions' },
-            !renderTopPinSpace && h('button', {
-              type: 'button',
-              className: `dshAp_iconBtn${ui.activityOpen ? ' dshAp_bellBtnActive' : ''}`,
-              'aria-label': bellLabel,
-              'aria-pressed': ui.activityOpen,
-              onMouseEnter: (e) => showTooltip(e.currentTarget, bellLabel, 'act-toggle'),
-              onMouseLeave: hideTooltip,
-              onClick: () => {
-                hideTooltip()
-                uiStore.set((c) => ({ ...c, activityOpen: !c.activityOpen }))
-              },
-            },
-              h(IconBell, { size: 15 }),
-              activityStats.totalAttention > 0 && h('span', {
-                className: `dshAp_bellBadge${activityStats.pendingCount > 0 ? ' dshAp_bellBadgeWarn' : ''}`,
-              }),
-            ),
-            !renderTopPinSpace && h('button', {
-              type: 'button',
-              className: 'dshAp_iconBtn',
-              'aria-label': t('search.label'),
-              onMouseEnter: (e) => showTooltip(e.currentTarget, t('search.label')),
-              onMouseLeave: hideTooltip,
-              onClick: () => {
-                hideTooltip()
-                setSearchOpen(true)
-                setTimeout(() => searchInputRef.current?.focus(), 20)
-              },
-            }, h(IconSearch, { size: 15 })),
             // `...` Options Menu (Pin display mode, group/order, archive filter)
             h('button', {
               type: 'button',
@@ -4398,42 +5816,12 @@ window.__ModuleLoader__.load({
                 'aria-expanded': hostState.pinSpaceExpanded,
                 onClick: () => operations.setPinConfig({ pinSpaceExpanded: !hostState.pinSpaceExpanded }),
               },
-                h(IconPin, { size: 13, filled: true }),
+                h('span', { className: 'dshAp_pinGlyph' }, h(IconPin, { size: 13, filled: true })),
                 h('span', { className: 'dshAp_pinnedTopTitle' }, t('section.pinnedSpace')),
                 spacePinNodes.length > 0 && h('span', { className: 'dshAp_subHeaderCount' }, spacePinNodes.length),
                 h(IconChevron, { size: 11, expanded: hostState.pinSpaceExpanded }),
               ),
-              // Top-right controls when the Pinned list sits at the top
               h('div', { className: 'dshAp_subHeaderActions' },
-                h('button', {
-                  type: 'button',
-                  className: `dshAp_iconBtn${ui.activityOpen ? ' dshAp_bellBtnActive' : ''}`,
-                  'aria-label': bellLabel,
-                  'aria-pressed': ui.activityOpen,
-                  onMouseEnter: (e) => showTooltip(e.currentTarget, bellLabel, 'act-toggle'),
-                  onMouseLeave: hideTooltip,
-                  onClick: () => {
-                    hideTooltip()
-                    uiStore.set((c) => ({ ...c, activityOpen: !c.activityOpen }))
-                  },
-                },
-                  h(IconBell, { size: 15, filled: ui.activityOpen }),
-                  activityStats.totalAttention > 0 && h('span', {
-                    className: `dshAp_bellBadge${activityStats.pendingCount > 0 ? ' dshAp_bellBadgeWarn' : ''}`,
-                  }),
-                ),
-                h('button', {
-                  type: 'button',
-                  className: 'dshAp_iconBtn',
-                  'aria-label': t('search.label'),
-                  onMouseEnter: (e) => showTooltip(e.currentTarget, t('search.label')),
-                  onMouseLeave: hideTooltip,
-                  onClick: () => {
-                    hideTooltip()
-                    setSearchOpen(true)
-                    setTimeout(() => searchInputRef.current?.focus(), 20)
-                  },
-                }, h(IconSearch, { size: 15 })),
                 h('button', {
                   type: 'button',
                   className: 'dshAp_iconBtn',
@@ -4454,7 +5842,7 @@ window.__ModuleLoader__.load({
                   contextKey: 'space',
                   indented: false,
                   showWorkspaceBadge: true,
-                  orderedIds: spacePinNodes.map((n) => n.id),
+                  orderedIds: orderedSpaceIds,
                   onReorder: (nextIds) => operations.reorderSpacePins(nextIds),
                 }))
             ),
@@ -4517,7 +5905,7 @@ window.__ModuleLoader__.load({
               )
             }
             const flatIds = flatNodes.map((n) => n.id)
-            return flatNodes.map((node) => renderSessionRow(node, {
+            const rows = visibleFlatNodes.map((node) => renderSessionRow(node, {
               contextKey: 'flat',
               indented: false,
               showWorkspaceBadge: true,
@@ -4530,6 +5918,17 @@ window.__ModuleLoader__.load({
                 }))
               },
             }))
+            if (hiddenFlatCount > 0 || ui.flatLimit > FLAT_PAGE_SIZE) {
+              rows.push(h('button', {
+                type: 'button', key: 'overflow:flat', 'data-row-key': 'overflow:flat',
+                className: 'dshAp_overflowBtn',
+                onClick: () => uiStore.set((current) => ({
+                  ...current,
+                  flatLimit: hiddenFlatCount > 0 ? current.flatLimit + FLAT_PAGE_SIZE : FLAT_PAGE_SIZE,
+                })),
+              }, t(hiddenFlatCount > 0 ? 'sessions.more' : 'sessions.collapse')))
+            }
+            return rows
           }
 
           const renderWorkspaceGroup = (grp, depth) => {
@@ -4557,6 +5956,12 @@ window.__ModuleLoader__.load({
                 className: `dshAp_wsRow${wsMenuOpen ? ' dshAp_wsRowMenuOpen' : ''}`,
                 role: 'treeitem',
                 'aria-expanded': expanded,
+                tabIndex: 0,
+                onKeyDown: (e) => {
+                  if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                  e.preventDefault()
+                  e.currentTarget.click()
+                },
                 draggable: grp.workspaceId !== undefined,
                 onDragStart: grp.workspaceId === undefined ? undefined : (e) => {
                   e.dataTransfer.effectAllowed = 'move'
@@ -4735,33 +6140,23 @@ window.__ModuleLoader__.load({
 
         const renderSearchView = () => {
           const q = trimmedQuery.toLowerCase()
-          const isVisible = (n) => {
-            if (!n || n.blank) return false
-            if (ui.archivedFilter === 'default') return !n.archived
-            if (ui.archivedFilter === 'only') return n.archived
-            return true
-          }
-
+          const activeRemote = remoteSearch.query === trimmedQuery ? remoteSearch : null
           const snippetById = new Map()
-          for (const hit of remoteSearch.items ?? []) {
+          for (const hit of activeRemote?.items ?? []) {
             if (!snippetById.has(hit.sessionId)) snippetById.set(hit.sessionId, hit.snippet)
           }
 
           const matched = []
           const seen = new Set()
-          const allByRecency = [...enrichedById.values()]
-            .filter(isVisible)
-            .sort((a, b) => b.updatedAt - a.updatedAt)
-
-          for (const node of allByRecency) {
+          for (const node of searchableByRecency) {
             if (node.title.toLowerCase().includes(q) || node.workspaceLabel.toLowerCase().includes(q)) {
               seen.add(node.id)
               matched.push(node)
             }
           }
-          for (const hit of remoteSearch.items ?? []) {
+          for (const hit of activeRemote?.items ?? []) {
             const node = enrichedById.get(hit.sessionId)
-            if (node && isVisible(node) && !seen.has(node.id)) {
+            if (node && searchableIds.has(node.id) && !seen.has(node.id)) {
               seen.add(node.id)
               matched.push(node)
             }
@@ -4769,10 +6164,12 @@ window.__ModuleLoader__.load({
 
           const limit = ctx.sessions.searchResultLimit || 50
           const shown = matched.slice(0, limit)
-          const pending = remoteSearch.status === 'loading'
+          const pending = activeRemote === null || activeRemote.status === 'loading'
+          const failed = activeRemote?.status === 'error'
+          const hasMore = activeRemote?.hasMore || matched.length > limit
           const rowKeys = shown.map((n) => `search:${n.id}`)
           if (shown.length === 0) rowKeys.push(pending ? 'search:pending' : 'search:none')
-          if (remoteSearch.hasMore || matched.length > limit) rowKeys.push('search:more')
+          if (hasMore) rowKeys.push('search:more')
 
           return h(AnimatedRows, {
             key: 'search',
@@ -4782,21 +6179,28 @@ window.__ModuleLoader__.load({
             rowKeys,
             resetKey: 'search',
           },
-            shown.map((node) => {
+            shown.map((node, index) => {
               const selected = node.id === selectedSessionId
               const snippet = snippetById.get(node.id) || node.snippet
               return h('div', {
                 key: `search:${node.id}`,
                 'data-row-key': `search:${node.id}`,
+                'data-dsh-ap-search-result': '',
                 className: `dshAp_actRow${selected ? ' dshAp_actRowSelected' : ''}`,
                 role: 'treeitem',
                 tabIndex: 0,
                 'aria-selected': selected,
-                onClick: () => handleOpenSession(node.id),
+                onClick: () => { if (handleOpenSession(node.id)) closeSearch() },
                 onKeyDown: (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault()
-                    handleOpenSession(node.id)
+                    const next = index + (e.key === 'ArrowDown' ? 1 : -1)
+                    if (next < 0) searchInputRef.current?.focus()
+                    else searchResultsRef.current?.querySelectorAll('[data-dsh-ap-search-result]')[next]?.focus()
+                  } else if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    if (handleOpenSession(node.id)) closeSearch()
                   }
                 },
               },
@@ -4818,106 +6222,94 @@ window.__ModuleLoader__.load({
               )
             }),
             pending && shown.length === 0 && h('div', { key: 'search:pending', 'data-row-key': 'search:pending', className: 'dshAp_emptyBlock' }, t('search.pending')),
-            !pending && shown.length === 0 && h('div', { key: 'search:none', 'data-row-key': 'search:none', className: 'dshAp_emptyBlock' }, t('search.noMatches')),
-            (remoteSearch.hasMore || matched.length > limit) && h('div', { key: 'search:more', 'data-row-key': 'search:more', className: 'dshAp_emptyHint' },
+            !pending && shown.length === 0 && h('div', { key: 'search:none', 'data-row-key': 'search:none', className: 'dshAp_emptyBlock' },
+              t(failed ? 'search.unavailable' : 'search.noMatches')),
+            failed && shown.length > 0 && h('div', { className: 'dshAp_emptyHint', role: 'status' }, t('search.unavailable')),
+            hasMore && h('div', { key: 'search:more', 'data-row-key': 'search:more', className: 'dshAp_emptyHint' },
               t('search.hasMore', { n: limit }),
             ),
           )
         }
 
+        const ToolbarButton = NativeButton ?? 'button'
+        const nativeButtonProps = NativeButton ? { variant: 'ghost', size: 'sm' } : {}
+        const toolbarTooltip = (label, button) => NativeTooltip
+          ? h(NativeTooltip, { label, side: 'bottom', delayMs: 500, portal: true }, button)
+          : button
+        const bellLabel = t(ui.activityOpen ? 'activity.close' : 'activity.open')
         return h('div', { className: 'dshAp_root dshAp_rootWide' },
-          // Top Search Bar (when search is open)
+          h('div', { className: 'dshAp_toolbar', 'data-sidebar-workspace-header': '' },
+            h('span', { className: 'dshAp_headerTitle' }, t(ui.activityOpen ? 'nav.activity' : 'nav.sessions')),
+            toolbarTooltip(bellLabel, h(ToolbarButton, {
+              type: 'button',
+              ...nativeButtonProps,
+              className: `dshAp_iconBtn${ui.activityOpen ? ' dshAp_bellBtnActive' : ''}`,
+              'aria-label': bellLabel,
+              'aria-pressed': ui.activityOpen,
+              onMouseEnter: NativeTooltip ? undefined : (event) => showTooltip(event.currentTarget, bellLabel, 'act-toggle'),
+              onMouseLeave: NativeTooltip ? undefined : hideTooltip,
+              onClick: () => {
+                hideTooltip()
+                if (searchOpen) closeSearch()
+                uiStore.set((c) => ({ ...c, activityOpen: !c.activityOpen }))
+              },
+            }, h(IconBell, { size: 15, filled: ui.activityOpen }),
+            activityStats.totalAttention > 0 && h('span', {
+              className: `dshAp_bellBadge${activityStats.pendingCount > 0 ? ' dshAp_bellBadgeWarn' : ''}`,
+              'aria-hidden': 'true',
+            }))),
+            toolbarTooltip(t('search.label'), h(ToolbarButton, {
+              type: 'button', ...nativeButtonProps, className: 'dshAp_iconBtn', 'aria-label': t('search.label'),
+              'aria-expanded': searchOpen,
+              onMouseEnter: NativeTooltip ? undefined : (event) => showTooltip(event.currentTarget, t('search.label')),
+              onMouseLeave: NativeTooltip ? undefined : hideTooltip,
+              onClick: (event) => searchOpen ? closeSearch() : openSearch(event.currentTarget),
+            }, h(IconSearch, { size: 15 }))),
+            ui.activityOpen && h(ToolbarButton, {
+              type: 'button', ...nativeButtonProps, className: 'dshAp_iconBtn', 'aria-label': t('activity.menu.show'),
+              onClick: (event) => openActivityOptionsMenu(event.currentTarget),
+            }, h(IconDots, { size: 14 }))),
           searchOpen && h('div', { className: 'dshAp_header' },
             h('div', { className: 'dshAp_searchBar' },
               h(IconSearch, { size: 13.5 }),
               h('input', {
-                ref: searchInputRef,
-                className: 'dshAp_searchInput',
-                type: 'text',
-                value: query,
+                ref: searchInputRef, className: 'dshAp_searchInput', type: 'text',
+                value: query, maxLength: SEARCH_MAX_CHARS, 'aria-label': t('search.label'),
                 placeholder: t('search.placeholder'),
-                onChange: (e) => setQuery(e.target.value),
-                onKeyDown: (e) => {
-                  if (e.key === 'Escape') {
-                    setQuery('')
-                    setSearchOpen(false)
-                  }
+                onChange: (event) => setQuery(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
+                  if (event.key !== 'ArrowDown' && event.key !== 'Enter') return
+                  const first = searchResultsRef.current?.querySelector('[data-dsh-ap-search-result]')
+                  if (!first) return
+                  event.preventDefault()
+                  if (event.key === 'ArrowDown') first.focus()
+                  else first.click()
                 },
               }),
               h('button', {
-                type: 'button',
-                className: 'dshAp_searchClear',
-                'aria-label': t('search.clear'),
-                onClick: () => {
-                  setQuery('')
-                  setSearchOpen(false)
-                },
-              }, h(IconClose, { size: 11 })),
-            ),
-          ),
-
-          // Activity View Header (when in Activity View and search is closed)
-          !searchOpen && ui.activityOpen && h('div', { className: 'dshAp_header dshAp_actHeader' },
-            h('button', {
-              type: 'button',
-              className: 'dshAp_iconBtn',
-              'aria-label': t('activity.backToWorkspaces'),
-              onMouseEnter: (e) => showTooltip(e.currentTarget, t('activity.backToWorkspaces')),
-              onMouseLeave: hideTooltip,
-              onClick: () => {
-                hideTooltip()
-                uiStore.set((c) => ({ ...c, activityOpen: false }))
-              },
-            }, h(IconArrowLeft, { size: 14 })),
-            h('span', { className: 'dshAp_headerTitle' },
-              t('section.activity'),
-              activityStats.totalAttention > 0 && h('span', { className: 'dshAp_subHeaderCount' }, activityStats.totalAttention),
-            ),
-            h('div', { className: 'dshAp_headerActions' },
-              h('button', {
-                type: 'button',
-                className: 'dshAp_iconBtn dshAp_bellBtnActive',
-                'aria-label': t('activity.close'),
-                onMouseEnter: (e) => showTooltip(e.currentTarget, t('activity.close'), 'act-toggle'),
-                onMouseLeave: hideTooltip,
-                onClick: () => {
-                  hideTooltip()
-                  uiStore.set((c) => ({ ...c, activityOpen: false }))
-                },
-              },
-                h(IconBell, { size: 15, filled: true }),
-                activityStats.totalAttention > 0 && h('span', {
-                  className: `dshAp_bellBadge${activityStats.pendingCount > 0 ? ' dshAp_bellBadgeWarn' : ''}`,
-                }),
-              ),
-              h('button', {
-                type: 'button',
-                className: 'dshAp_iconBtn',
-                'aria-label': t('search.label'),
-                onMouseEnter: (e) => showTooltip(e.currentTarget, t('search.label')),
-                onMouseLeave: hideTooltip,
-                onClick: () => {
-                  hideTooltip()
-                  setSearchOpen(true)
-                  setTimeout(() => searchInputRef.current?.focus(), 20)
-                },
-              }, h(IconSearch, { size: 15 })),
-              h('button', {
-                type: 'button',
-                className: 'dshAp_iconBtn',
-                'aria-label': t('activity.menu.show'),
-                onMouseEnter: (e) => showTooltip(e.currentTarget, t('activity.menu.show')),
-                onMouseLeave: hideTooltip,
-                onClick: (e) => {
-                  hideTooltip()
-                  openActivityOptionsMenu(e.currentTarget)
-                },
-              }, h(IconDots, { size: 14 })),
-            ),
-          ),
+                type: 'button', className: 'dshAp_searchClear', 'aria-label': t('search.clear'),
+                onClick: closeSearch,
+              }, h(IconClose, { size: 11 })))),
+          ui.activityOpen && !searchOpen && h('div', {
+            className: 'dshAp_activityFilters', role: 'group', 'aria-label': t('activity.filter'),
+          }, [
+            ['all', null], ['pending', activityStats.pendingCount],
+            ['running', activityStats.runningCount], ['unread', activityStats.unreadCount],
+          ].map(([filter, count]) => h('button', {
+            key: filter, type: 'button', className: 'dshAp_activityFilter',
+            'data-activity-filter': filter, 'aria-pressed': activityFilter === filter,
+            onClick: () => { setActivityFilter(filter); setActivityLimit(ACTIVITY_PAGE_SIZE) },
+          }, t(`activity.filter.${filter}`), count > 0 && h('span', {
+            className: 'dshAp_filterCount', 'aria-hidden': 'true',
+          }, count)))),
 
           // Main Scrollable Area with FLIP AnimatedRows
-          h('div', { className: 'dshAp_scrollArea' },
+          h('div', {
+            className: 'dshAp_scrollArea',
+            'data-sidebar-list-area': '',
+            ref: bindScrollArea,
+          },
             trimmedQuery !== ''
               ? renderSearchView()
               : ui.activityOpen
@@ -4929,19 +6321,168 @@ window.__ModuleLoader__.load({
 
       function buildParentWorkspaceMap(enabled, workspaces) {
         if (!enabled) return new Map()
-        const byPath = new Map(workspaces.map((w) => [w.path, w.workspaceId]))
-        const allPaths = [...byPath.keys()]
+        const byPath = new Map()
+        for (const ws of workspaces) {
+          if (typeof ws.path !== 'string' || ws.path === '') continue
+          const path = normalizeFolderPath(ws.path)
+          if (!byPath.has(path)) byPath.set(path, ws.workspaceId)
+        }
         const out = new Map()
         for (const ws of workspaces) {
-          const parentPath = findParentWorkspacePath(ws.path, allPaths)
-          out.set(ws.workspaceId, parentPath ? byPath.get(parentPath) : undefined)
+          let ancestor = normalizeFolderPath(ws.path)
+          for (let slash = ancestor.lastIndexOf('/'); slash >= 0; slash = ancestor.lastIndexOf('/')) {
+            ancestor = ancestor.slice(0, slash)
+            if (!byPath.has(ancestor)) continue
+            out.set(ws.workspaceId, byPath.get(ancestor))
+            break
+          }
         }
         return out
       }
 
       // -----------------------------------------------------------------------
+      // DSH Settings → General: sidebar accent row
+      // -----------------------------------------------------------------------
+      // Registered into the shell's `settings.general.item` slot, so the control
+      // lives where DSH keeps Appearance and typography and inherits its row
+      // rhythm, tokens and dark palette instead of growing a second settings UI.
+      function SidebarAccentRow({ t }) {
+        const tr = typeof t === 'function' ? t : (key) => key
+        const appearance = useMiniStore(hostStore, (s) => s?.appearance ?? DEFAULT_APPEARANCE)
+        const accent = appearance.accent ?? ''
+        const colorInputRef = useRef(null)
+        const writeTimerRef = useRef(null)
+        const pendingRef = useRef('')
+        const brandColor = useMemo(() => readBrandColor(), [])
+
+        useEffect(() => () => {
+          // A preview applied straight to the document must not outlive the row:
+          // flush the pending write instead of dropping it, or the sidebar would
+          // keep showing a color the Host never stored.
+          if (writeTimerRef.current) {
+            clearTimeout(writeTimerRef.current)
+            writeTimerRef.current = null
+            operations.setAccent(pendingRef.current)
+          }
+        }, [])
+
+        /** Write now: presets and the hex field. */
+        const persist = (hex) => {
+          if (writeTimerRef.current) {
+            clearTimeout(writeTimerRef.current)
+            writeTimerRef.current = null
+          }
+          operations.setAccent(normalizeAccent(hex))
+        }
+
+        /** Preview immediately, persist once the picker stops moving. */
+        const stage = (hex) => {
+          const normalized = normalizeAccent(hex)
+          if (normalized === '') return
+          pendingRef.current = normalized
+          applyAppearanceToDocument({ ...appearance, accent: normalized })
+          if (writeTimerRef.current) clearTimeout(writeTimerRef.current)
+          writeTimerRef.current = setTimeout(() => {
+            writeTimerRef.current = null
+            operations.setAccent(normalized)
+          }, 320)
+        }
+
+        const flush = () => {
+          if (!writeTimerRef.current) return
+          clearTimeout(writeTimerRef.current)
+          writeTimerRef.current = null
+          operations.setAccent(pendingRef.current)
+        }
+
+        const followActive = accent === ''
+        const active = accent.toUpperCase()
+        const brandValue = brandColor || '#4176E6'
+        const customActive = !followActive && !ACCENT_PRESETS.some((preset) => preset.hex === active)
+
+        const swatchButton = ({ key, hex, value, label, active: isActive, contrast, extraClass = '' }) => h('button', {
+          key,
+          type: 'button',
+          className: `dshAp_swatch${extraClass ? ` ${extraClass}` : ''}${isActive ? ' dshAp_swatchActive' : ''}`,
+          style: { background: hex },
+          title: label,
+          'aria-label': label,
+          'aria-pressed': isActive,
+          onClick: () => persist(value),
+        }, isActive
+          ? h('span', { style: { color: contrast, display: 'inline-flex' } }, h(IconCheck, { size: 13 }))
+          : null)
+
+        return h('div', { className: 'dshAp_accentRow' },
+          h('div', null,
+            h('div', { className: 'dshAp_accentTitle' }, tr('appearance.accent.title')),
+            h('div', { className: 'dshAp_accentDesc' }, tr('appearance.accent.description')),
+          ),
+          h('div', { className: 'dshAp_accentControls' },
+            h('div', { className: 'dshAp_swatchRow' },
+              swatchButton({
+                key: 'follow',
+                hex: 'var(--dsw-alias-brand-primary)',
+                value: '',
+                label: `${tr('appearance.accent.follow')} · ${brandValue}`,
+                active: followActive,
+                // The brand token is the inverse of the page surface, so the page
+                // surface color is the readable foreground in both palettes.
+                contrast: 'var(--dsw-alias-bg-base)',
+                extraClass: 'dshAp_swatchFollow',
+              }),
+              ACCENT_PRESETS.map((preset) => swatchButton({
+                key: preset.hex,
+                hex: preset.hex,
+                value: preset.hex,
+                label: `${tr(preset.labelKey)} · ${preset.hex}`,
+                active: !followActive && active === preset.hex,
+                contrast: accentContrast(preset.hex),
+              })),
+              h('button', {
+                type: 'button',
+                className: `dshAp_swatch dshAp_swatchCustom${customActive ? ' dshAp_swatchActive' : ''}`,
+                title: tr('appearance.accent.custom'),
+                'aria-label': tr('appearance.accent.custom'),
+                'aria-pressed': customActive,
+                onClick: () => colorInputRef.current?.click(),
+              }),
+            ),
+            h(HexField, {
+              value: accent,
+              placeholder: followActive ? tr('appearance.accent.follow') : '#RRGGBB',
+              ariaLabel: tr('appearance.accent.hex'),
+              onCommit: persist,
+            }),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'dshAp_linkBtn',
+            onClick: () => openAppearanceModal(),
+          }, tr('appearance.more')),
+          h('input', {
+            ref: colorInputRef,
+            type: 'color',
+            className: 'dshAp_colorInput',
+            value: (accent || brandValue).toLowerCase(),
+            tabIndex: -1,
+            'aria-hidden': 'true',
+            onChange: (e) => stage(e.target.value),
+            onBlur: flush,
+          }),
+        )
+      }
+
+      // -----------------------------------------------------------------------
       // Slot Registrations (shell.overlay + sidebar.workspaces at priority -10)
       // -----------------------------------------------------------------------
+      ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+        name: 'settings.general.item',
+        id: 'dsh-session-sidebar.accent',
+        order: 12,
+        locale: LOCALE_NS,
+      }, SidebarAccentRow))
+
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({
         name: 'shell.overlay',
         id: 'dsh-session-sidebar.overlay',

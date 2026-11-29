@@ -33,6 +33,12 @@ import {
   reduceMarkUnread,
   reduceMarkAllRead,
   reduceSetActivityPrefs,
+  reduceSetAppearance,
+  normalizeAccentColor,
+  APPEARANCE_COLOR_FIELDS,
+  APPEARANCE_INTENSITIES,
+  APPEARANCE_DENSITIES,
+  APPEARANCE_CSS_VARS_MAX,
 } from './src/state.js'
 
 export const name = 'dsh-session-sidebar'
@@ -51,6 +57,7 @@ export const TOOL_ACTIONS = [
   'mark_unread',
   'mark_all_read',
   'set_activity_prefs',
+  'set_appearance',
 ]
 
 function readRequestJson(req, maxBytes = 65536) {
@@ -58,15 +65,17 @@ function readRequestJson(req, maxBytes = 65536) {
     const chunks = []
     let total = 0
     req.on('data', (chunk) => {
+      if (total > maxBytes) return
       total += chunk.length
       if (total > maxBytes) {
-        reject(new Error('Request body is too large.'))
-        req.destroy()
+        chunks.length = 0
+        reject(Object.assign(new Error('Request body is too large.'), { status: 413 }))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (total > maxBytes) return
       if (chunks.length === 0) {
         resolve({})
         return
@@ -79,47 +88,24 @@ function readRequestJson(req, maxBytes = 65536) {
       }
     })
     req.on('error', reject)
+    req.on('aborted', () => reject(new Error('Request was aborted.')))
   })
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, headers = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...headers,
   })
   res.end(JSON.stringify(payload))
 }
 
-/**
- * Call a pin/unpin method on the optional `workspaceRegistry` service.
- * Returns false when the service or method is missing, or when the call rejects.
- */
-async function pinInRegistry(registry, method, sessionId) {
-  if (!registry || typeof registry[method] !== 'function') return false
-  try {
-    await registry[method](sessionId)
-    return true
-  } catch (_error) {
-    return false
-  }
-}
-
-function createMemoryStore() {
-  let state = createInitialGlobalState()
-  return {
-    get: () => state,
-    set: async (next) => {
-      state = SessionSidebarGlobalStateSchema.parse(next)
-      return state
-    },
-  }
-}
-
-export function apply(ctx) {
+export async function apply(ctx) {
   // 1. Incremental per-session projection for assistant preview & turn completion timestamp
-  ctx.sessionProjections.register({
+  const projection = ctx.sessionProjections.register({
     key: PROJECTION_KEY,
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: SessionSidebarProjectionSchema,
     init: () => initProjectionState(),
     apply: (state, event) => foldSessionActivity(state, event),
@@ -129,10 +115,13 @@ export function apply(ctx) {
     },
   })
 
-  // 2. Durable global state backed by storageDomain (with clean memory fallback during boot/teardown)
-  const fallbackStore = createMemoryStore()
+  // 2. Durable global state backed by storageDomain. A default snapshot keeps
+  // status readable before storage is ready, but writes must never silently
+  // succeed in memory when persistent storage is unavailable.
+  const fallbackState = createInitialGlobalState()
   let domainHandle = null
   let domainReadyPromise = null
+  let domainOpenError = null
   let disposed = false
   let writeChain = Promise.resolve()
 
@@ -151,6 +140,7 @@ export function apply(ctx) {
   ctx.inject(['storageDomain'], (storageCtx) => {
     storageCtx.effect(() => {
       let active = true
+      domainOpenError = null
       domainReadyPromise = storageCtx.storageDomain.open({
         name: DOMAIN_NAME,
         version: 1,
@@ -168,7 +158,8 @@ export function apply(ctx) {
         domainHandle = domain
         return domain
       }).catch((error) => {
-        ctx.logger?.warn?.(`dsh-session-sidebar: storageDomain open fallback (${String(error)})`)
+        if (active && !disposed) domainOpenError = error
+        ctx.logger?.warn?.(`dsh-session-sidebar: storageDomain open failed (${String(error)})`)
         return null
       })
 
@@ -184,29 +175,80 @@ export function apply(ctx) {
     }, 'dsh-session-sidebar: open storage domain')
   })
 
-  async function readState() {
+  function storageUnavailable() {
+    const detail = domainOpenError instanceof Error ? `: ${domainOpenError.message}` : ''
+    return new Error(`Persistent sidebar storage is unavailable${detail}`)
+  }
+
+  async function readState(requireStorage = false) {
     if (domainHandle === null && domainReadyPromise !== null) {
       await domainReadyPromise
     }
     if (domainHandle !== null) {
       return domainHandle.global.get()
     }
-    return fallbackStore.get()
+    if (requireStorage) throw storageUnavailable()
+    return fallbackState
   }
 
-  function mutateState(reducer) {
-    const nextOp = writeChain.then(async () => {
-      const current = await readState()
-      const next = SessionSidebarGlobalStateSchema.parse(reducer(current))
-      if (domainHandle !== null) {
-        await domainHandle.global.set(next)
-      } else {
-        await fallbackStore.set(next)
-      }
-      return next
+  function queueMutation(operation) {
+    const nextOp = writeChain.then(() => {
+      if (disposed) throw new Error('The sidebar was unloaded.')
+      return operation()
     })
     writeChain = nextOp.then(() => {}, () => {})
     return nextOp
+  }
+
+  async function saveState(current, candidate) {
+    if (disposed) throw new Error('The sidebar was unloaded.')
+    if (domainHandle === null) throw storageUnavailable()
+    if (candidate === current) return current
+    const next = SessionSidebarGlobalStateSchema.parse(candidate)
+    await domainHandle.global.set(next)
+    return next
+  }
+
+  function mutateState(reducer) {
+    return queueMutation(async () => {
+      const current = await readState(true)
+      return saveState(current, reducer(current))
+    })
+  }
+
+  function changePin(sessionId, pinned, target) {
+    return queueMutation(async () => {
+      const registry = ctx.get('workspaceRegistry')
+      if (!registry) throw new Error('Workspace pinning is unavailable in this profile.')
+      const current = await readState(true)
+      const wasPinned = registry.pinnedSessionIds.includes(sessionId)
+      if (pinned !== wasPinned) {
+        if (pinned) await registry.pinSession(sessionId)
+        else await registry.unpinSession(sessionId)
+      }
+      try {
+        const candidate = pinned ? reducePinSession(current, sessionId, target) : reduceUnpinSession(current, sessionId)
+        const state = await saveState(current, candidate)
+        return {
+          ok: true,
+          sessionId,
+          ...(pinned ? { pinScope: state.pinScopes[sessionId] } : {}),
+          registrySynced: true,
+          pinnedSessionIds: [...registry.pinnedSessionIds],
+          state,
+        }
+      } catch (error) {
+        if (pinned !== wasPinned && registry.pinnedSessionIds.includes(sessionId) === pinned) {
+          try {
+            if (wasPinned) await registry.pinSession(sessionId)
+            else await registry.unpinSession(sessionId)
+          } catch (rollbackError) {
+            ctx.logger?.warn?.('dsh-session-sidebar: workspace pin rollback failed', rollbackError)
+          }
+        }
+        throw error
+      }
+    })
   }
 
   async function collectHostSessions(signal) {
@@ -231,7 +273,8 @@ export function apply(ctx) {
 
     let summaries = []
     if (sessionController !== undefined) {
-      const abortSignal = signal ?? AbortSignal.timeout(5000)
+      const timeout = AbortSignal.timeout(5000)
+      const abortSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
       const listed = await sessionController.list({}, abortSignal)
       summaries = listed?.items ?? []
     }
@@ -272,18 +315,7 @@ export function apply(ctx) {
               ? 'workspace'
               : (PIN_TARGETS.includes(params.target) ? params.target : undefined)
 
-          // The registry is optional: keep the requested scope even if it fails.
-          const workspaceRegistry = ctx.get('workspaceRegistry')
-          const registryPinned = await pinInRegistry(workspaceRegistry, 'pinSession', sessionId)
-          const state = await mutateState((cur) => reducePinSession(cur, sessionId, target))
-          return {
-            ok: true,
-            sessionId,
-            pinScope: state.pinScopes[sessionId],
-            registrySynced: registryPinned,
-            pinnedSessionIds: workspaceRegistry ? [...workspaceRegistry.pinnedSessionIds] : [],
-            state,
-          }
+          return await changePin(sessionId, true, target)
         }
 
         case 'unpin': {
@@ -293,16 +325,7 @@ export function apply(ctx) {
           if (!sessionId) {
             return { ok: false, error: 'Provide session_id for this action.' }
           }
-          const workspaceRegistry = ctx.get('workspaceRegistry')
-          const registrySynced = await pinInRegistry(workspaceRegistry, 'unpinSession', sessionId)
-          const state = await mutateState((cur) => reduceUnpinSession(cur, sessionId))
-          return {
-            ok: true,
-            sessionId,
-            registrySynced,
-            pinnedSessionIds: workspaceRegistry ? [...workspaceRegistry.pinnedSessionIds] : [],
-            state,
-          }
+          return await changePin(sessionId, false)
         }
 
         case 'reorder_space_pins': {
@@ -310,7 +333,12 @@ export function apply(ctx) {
           if (!Array.isArray(sessionIds)) {
             return { ok: false, error: 'sessionIds must be an array of session ids.' }
           }
-          const state = await mutateState((cur) => reduceReorderSpacePins(cur, sessionIds))
+          const state = await mutateState((cur) => {
+            const pinned = ctx.get('workspaceRegistry')?.pinnedSessionIds
+            if (!pinned) return cur
+            const valid = new Set(pinned)
+            return reduceReorderSpacePins(cur, sessionIds.filter((id) => valid.has(id)))
+          })
           return { ok: true, spaceOrder: state.spaceOrder, state }
         }
 
@@ -342,9 +370,10 @@ export function apply(ctx) {
           if (!sessionId) {
             return { ok: false, error: 'Provide session_id for this action.' }
           }
-          const ts = typeof params.timestamp === 'number' && Number.isFinite(params.timestamp)
-            ? params.timestamp
-            : Date.now()
+          const now = Date.now()
+          const ts = Number.isFinite(params.timestamp) && params.timestamp > 0
+            ? Math.min(params.timestamp, now)
+            : now
           const state = await mutateState((cur) => reduceMarkRead(cur, sessionId, ts))
           return { ok: true, sessionId, readAt: state.readAt[sessionId], state }
         }
@@ -361,14 +390,12 @@ export function apply(ctx) {
         }
 
         case 'mark_all_read': {
-          let ids = params.sessionIds ?? params.session_ids
-          if (!Array.isArray(ids) || ids.length === 0) {
-            const { summaries } = await collectHostSessions(signal)
-            ids = summaries.map((s) => s.sessionId)
-          }
-          const now = Date.now()
-          const state = await mutateState((cur) => reduceMarkAllRead(cur, ids, now))
-          return { ok: true, markedCount: ids.length, state }
+          const requested = params.sessionIds ?? params.session_ids
+          const ids = Array.isArray(requested) ? [...new Set(requested.filter((id) => typeof id === 'string' && id !== ''))] : null
+          // The global baseline covers unloaded sessions without listing or writing
+          // a watermark for each session in the profile.
+          const state = await mutateState((cur) => reduceMarkAllRead(cur, ids, Date.now()))
+          return { ok: true, markedCount: ids?.length ?? null, state }
         }
 
         case 'set_activity_prefs': {
@@ -382,6 +409,50 @@ export function apply(ctx) {
           return { ok: true, activityPrefs: state.activityPrefs, state }
         }
 
+        case 'set_appearance': {
+          // Accepts a flat patch (`accent`, `density`, …) or one nested
+          // `appearance` object; snake_case aliases keep the Agent tool natural.
+          const source = params.appearance !== null && typeof params.appearance === 'object' && !Array.isArray(params.appearance)
+            ? { ...params.appearance }
+            : {}
+          for (const field of APPEARANCE_COLOR_FIELDS) {
+            if (params[field] !== undefined) source[field] = params[field]
+          }
+          if (params.intensity !== undefined) source.intensity = params.intensity
+          if (params.density !== undefined) source.density = params.density
+          if (params.tintPriority !== undefined) source.tintPriority = params.tintPriority
+          if (params.tint_priority !== undefined) source.tintPriority = params.tint_priority
+          if (params.cssVars !== undefined) source.cssVars = params.cssVars
+          if (params.css_vars !== undefined) source.cssVars = params.css_vars
+
+          if (Object.keys(source).length === 0) {
+            return { ok: false, error: `Provide at least one appearance field: ${[...APPEARANCE_COLOR_FIELDS, 'intensity', 'density', 'tintPriority', 'cssVars'].join(', ')}.` }
+          }
+
+          for (const field of APPEARANCE_COLOR_FIELDS) {
+            const raw = source[field]
+            if (raw === undefined || raw === null || raw === '') continue
+            if (normalizeAccentColor(raw) === '') {
+              return { ok: false, error: `${field} must be a hex color such as #4176E6, or an empty string to follow its default.` }
+            }
+          }
+          if (source.intensity !== undefined && !APPEARANCE_INTENSITIES.includes(source.intensity)) {
+            return { ok: false, error: `intensity must be one of: ${APPEARANCE_INTENSITIES.join(', ')}.` }
+          }
+          if (source.density !== undefined && !APPEARANCE_DENSITIES.includes(source.density)) {
+            return { ok: false, error: `density must be one of: ${APPEARANCE_DENSITIES.join(', ')}.` }
+          }
+          if (source.tintPriority !== undefined && typeof source.tintPriority !== 'boolean') {
+            return { ok: false, error: 'tintPriority must be a boolean.' }
+          }
+          if (source.cssVars !== undefined && (typeof source.cssVars !== 'string' || source.cssVars.length > APPEARANCE_CSS_VARS_MAX)) {
+            return { ok: false, error: `cssVars must stay under ${APPEARANCE_CSS_VARS_MAX} characters.` }
+          }
+
+          const state = await mutateState((cur) => reduceSetAppearance(cur, source))
+          return { ok: true, appearance: state.appearance, state }
+        }
+
         case 'list_activity':
         case 'list_pins': {
           const state = await readState()
@@ -393,11 +464,12 @@ export function apply(ctx) {
           for (const s of summaries) {
             if (s.origin === 'subagent' || s.blank || archivedSet.has(s.sessionId)) continue
             const ws = workspaceBySession.get(s.sessionId)
-            const titleVal = s.projections?.values?.title
+            const projections = s.projectionValues ?? s.projections?.values
+            const titleVal = projections?.title
             const title = typeof titleVal === 'string'
               ? titleVal
               : (typeof titleVal?.title === 'string' ? titleVal.title : '')
-            const proj = s.projections?.values?.[PROJECTION_KEY] ?? {}
+            const proj = projections?.[PROJECTION_KEY] ?? {}
             const pinScope = resolveEffectivePinScope(s.sessionId, pinnedSet.has(s.sessionId), state)
             const unread = computeSessionUnread({
               sessionId: s.sessionId,
@@ -465,36 +537,50 @@ export function apply(ctx) {
     webCtx.effect(() => webCtx.webServer.register({
       kind: 'exact',
       path: API_ROUTE,
-      handler: async (req, res) => {
-        const rejection = ctx.get('connection')?.requestRejection(req)
-        if (rejection !== undefined) {
-          sendJson(res, rejection, { ok: false, error: 'Unauthorized.' })
+      auth: 'required',
+      handler: async (req, res, authorizedPeer) => {
+        // The rc.5 WebServer invokes handlers without a Peer. Its Connection
+        // service owns the same source and identity checks before dispatch.
+        const admission = authorizedPeer ? { peer: authorizedPeer } : ctx.get('connection')?.admit?.(req)
+        const peer = admission?.peer
+        if (peer?.principal?.kind !== 'owner') {
+          sendJson(res, admission?.rejection ?? (peer ? 403 : 401), { ok: false, error: 'Owner access required.' })
           return
         }
 
         if (req.method === 'GET') {
           const result = await executeOperation('status')
-          sendJson(res, 200, result)
+          sendJson(res, result.ok ? 200 : 500, result)
           return
         }
 
         if (req.method === 'POST') {
+          const contentType = req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase()
+          if (contentType !== 'application/json') {
+            sendJson(res, 415, { ok: false, error: 'Use application/json.' })
+            return
+          }
           let body
           try {
             body = await readRequestJson(req)
           } catch (error) {
-            sendJson(res, 400, {
+            if (res.destroyed) return
+            sendJson(res, error?.status ?? 400, {
               ok: false,
               error: error instanceof Error ? error.message : 'Invalid JSON body.',
             })
             return
           }
-          const result = await executeOperation(body?.action, body)
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            sendJson(res, 400, { ok: false, error: 'Expected a JSON object.' })
+            return
+          }
+          const result = await executeOperation(body.action, body, peer.signal)
           sendJson(res, result.ok ? 200 : 400, result)
           return
         }
 
-        sendJson(res, 405, { ok: false, error: 'Method not allowed.' })
+        sendJson(res, 405, { ok: false, error: 'Method not allowed.' }, { Allow: 'GET, POST' })
       },
     }), 'dsh-session-sidebar: api route')
   })
@@ -503,7 +589,7 @@ export function apply(ctx) {
   ctx.inject(['tools'], (toolsCtx) => {
     toolsCtx.effect(() => toolsCtx.tools.register({
       name: TOOL_NAME,
-      description: 'Inspect running and unread sessions, mark them read or unread, and manage dual pinning: a standalone Pinned list or inside a workspace.',
+      description: 'Inspect running and unread sessions, mark them read or unread, manage dual pinning (a standalone Pinned list or inside a workspace), and customize the sidebar appearance (accent and state colors, tint strength, row density).',
       parameters: {
         type: 'object',
         properties: {
@@ -550,6 +636,15 @@ export function apply(ctx) {
             type: 'boolean',
             description: 'Show only running and unread sessions in the activity view.',
           },
+          accent: {
+            type: 'string',
+            description: 'Sidebar accent color as a hex value (#RGB or #RRGGBB) for set_appearance; an empty string follows the DSH brand color again.',
+          },
+          appearance: {
+            type: 'object',
+            description: 'Appearance patch for set_appearance: { accent, unread, pinned, running, pending } as hex colors ("" follows the default), intensity (soft|standard|strong), density (compact|standard|comfortable), tintPriority (boolean), cssVars (string of --dshAp-* declarations).',
+            additionalProperties: true,
+          },
         },
         required: ['action'],
         additionalProperties: false,
@@ -576,4 +671,5 @@ export function apply(ctx) {
       },
     }), 'dsh-session-sidebar: agent tool')
   })
+  await projection
 }

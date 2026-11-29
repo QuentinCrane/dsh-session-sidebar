@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "会话侧边栏 (Session Sidebar)",
-    "description": "仿 Codex 风格的会话侧边栏：收件箱式「活动视图」实时汇聚运行中、待审批与未读会话，支持独立置顶区与工作区内置顶、工作区目录树分组、拖拽排序与跨会话全文搜索，一站式管理 DSH Web 与 Desktop 的多会话工作流。"
+    "description": "在 DeepSeek Harness 侧栏筛选待处理、运行中和未读会话，支持跨工作区置顶、项目分组和键盘搜索。启用 DSH 全文索引后可搜索聊天正文。"
   }
 }

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 
 import {
   extractMessageSnippet,
@@ -14,6 +15,10 @@ import {
   reduceMarkRead,
   reduceMarkUnread,
   reduceMarkAllRead,
+  reduceSetAppearance,
+  normalizeAccentColor,
+  createDefaultAppearance,
+  DOMAIN_NAME,
 } from '../src/state.js'
 import { apply, name as pluginName } from '../index.js'
 
@@ -99,6 +104,7 @@ test('Host apply registers projection and tool and executes pin/read actions', a
   let registeredProjection = null
   let registeredTool = null
   const pinned = new Set()
+  let stored = createInitialGlobalState()
 
   const mockWorkspaceRegistry = {
     list: () => [{ id: 'ws-1', title: 'mysql大作业', path: '/tmp/mysql', sessionIds: ['s-1', 's-2'] }],
@@ -150,6 +156,12 @@ test('Host apply registers projection and tool and executes pin/read actions', a
     },
     inject(deps, cb) {
       if (deps.includes('tools')) cb(mockCtx)
+      if (deps.includes('storageDomain')) cb({ effect: mockCtx.effect, storageDomain: {
+        async open() { return { close: async () => {}, global: {
+          get: () => stored,
+          set: async (value) => { stored = value },
+        } } },
+      } })
       return () => {}
     },
     get(name) {
@@ -176,6 +188,103 @@ test('Host apply registers projection and tool and executes pin/read actions', a
   assert.equal(actRes.runningCount, 1)
   assert.equal(actRes.unreadCount, 1)
   assert.equal(actRes.items[0].workspaceTitle, 'mysql大作业')
+
+  const accentRes = await registeredTool.execute({ action: 'set_appearance', accent: '#0e9f9f' }, {})
+  assert.equal(accentRes.ok, true)
+  assert.equal(accentRes.appearance.accent, '#0E9F9F')
+
+  const refused = await registeredTool.execute({ action: 'set_appearance', accent: 'brand blue' }, {})
+  assert.equal(refused.ok, false, 'invalid hex is refused, not silently stored')
+
+  const resetRes = await registeredTool.execute({ action: 'set_appearance', accent: '' }, {})
+  assert.equal(resetRes.ok, true)
+  assert.equal(resetRes.appearance.accent, '')
+})
+
+test('Host persists sidebar state across restarts using a valid storage unit name', async () => {
+  let persisted
+  const names = []
+  const facility = {
+    async open(spec) {
+      names.push(spec.name)
+      // The JSON storage backend rejects hyphens in unit names.
+      assert.match(spec.name, /^[a-zA-Z0-9_]+$/)
+      let state = persisted === undefined ? spec.global.initial : spec.global.schema.parse(persisted)
+      return { close: async () => {}, global: {
+        get: () => state,
+        set: async (next) => { state = structuredClone(next); persisted = structuredClone(next) },
+      } }
+    },
+  }
+  async function start() {
+    let tool
+    const disposers = []
+    const ctx = {
+      sessionProjections: { register() {} },
+      effect(setup) { const dispose = setup(); if (typeof dispose === 'function') disposers.push(dispose) },
+      inject(names, run) {
+        if (names.includes('storageDomain')) run({ effect: ctx.effect, storageDomain: facility })
+        if (names.includes('tools')) run({ effect: ctx.effect, tools: { register: (entry) => { tool = entry } } })
+      },
+      get: () => undefined,
+    }
+    await apply(ctx)
+    return { tool, close: () => { for (const dispose of disposers.reverse()) dispose() } }
+  }
+  const first = await start()
+  assert.equal((await first.tool.execute({ action: 'mark_unread', session_id: 's-1' })).ok, true)
+  assert.equal((await first.tool.execute({ action: 'set_appearance', accent: '#123456' })).ok, true)
+  first.close()
+  const second = await start()
+  const result = await second.tool.execute({ action: 'status' })
+  assert.equal(result.state.forceUnread['s-1'], true)
+  assert.equal(result.state.appearance.accent, '#123456')
+  assert.deepEqual(names, [DOMAIN_NAME, DOMAIN_NAME])
+  second.close()
+})
+
+test('writes fail visibly until storage is ready and when opening storage fails', async () => {
+  let tool
+  let attachStorage
+  let failOpen
+  let pinCalls = 0
+  const disposers = []
+  const ctx = {
+    sessionProjections: { register() {} },
+    effect(setup) { const dispose = setup(); if (typeof dispose === 'function') disposers.push(dispose) },
+    inject(names, run) {
+      if (names.includes('tools')) run({ effect: ctx.effect, tools: { register: (entry) => { tool = entry } } })
+      if (names.includes('storageDomain')) attachStorage = (storageDomain) => run({ effect: ctx.effect, storageDomain })
+    },
+    get: (key) => key === 'workspaceRegistry' ? {
+      pinnedSessionIds: [],
+      async pinSession() { pinCalls += 1 },
+    } : undefined,
+  }
+  await apply(ctx)
+  const beforeReady = await tool.execute({ action: 'mark_unread', session_id: 's-1' })
+  assert.equal(beforeReady.ok, false)
+  assert.match(beforeReady.error, /storage is unavailable/)
+  assert.equal((await tool.execute({ action: 'pin_space', session_id: 's-1' })).ok, false)
+  assert.equal(pinCalls, 0, 'native pins must not change when durable storage is unavailable')
+  assert.equal((await tool.execute({ action: 'status' })).ok, true)
+
+  attachStorage({ open: () => new Promise((_resolve, reject) => { failOpen = reject }) })
+  const whileOpening = tool.execute({ action: 'mark_unread', session_id: 's-2' })
+  failOpen(new Error('disk unavailable'))
+  const failed = await whileOpening
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /disk unavailable/)
+
+  let state = createInitialGlobalState()
+  attachStorage({ open: async () => ({ close: async () => {}, global: {
+    get: () => state,
+    set: async (next) => { state = next },
+  } }) })
+  assert.equal((await tool.execute({ action: 'mark_unread', session_id: 's-3' })).ok, true)
+  assert.equal(state.forceUnread['s-3'], true)
+  for (const dispose of disposers.reverse()) dispose()
+  assert.equal((await tool.execute({ action: 'mark_unread', session_id: 's-4' })).ok, false)
 })
 
 test('extractMessageSnippet supports string content and fallback', () => {
@@ -187,4 +296,170 @@ test('running session does not report unread even with forceUnread', () => {
   const state = { forceUnread: { 's-1': true } }
   assert.equal(computeSessionUnread({ sessionId: 's-1', running: true }, state), false)
   assert.equal(computeSessionUnread({ sessionId: 's-1', running: false }, state), true)
+})
+
+test('partial bulk reads preserve unrelated reminders and global reads cover unknown sessions', () => {
+  let state = createInitialGlobalState(100)
+  state = reduceMarkUnread(state, 'a')
+  state = reduceMarkUnread(state, 'b')
+  state = reduceMarkAllRead(state, ['a'], 200)
+  assert.equal(computeSessionUnread({ sessionId: 'a', lastTurnEndAt: 180 }, state), false)
+  assert.equal(computeSessionUnread({ sessionId: 'b', lastTurnEndAt: 180 }, state), true)
+  assert.equal(computeSessionUnread({ sessionId: 'cold', lastTurnEndAt: 180 }, state), true)
+
+  state = reduceMarkAllRead(state, null, 250)
+  assert.equal(state.allReadAt, 250)
+  assert.deepEqual(state.readAt, {}, 'the shared watermark supersedes redundant per-session entries')
+  assert.equal(computeSessionUnread({ sessionId: 'cold', completionUnread: true, updatedAt: 240 }, state), false)
+  assert.equal(computeSessionUnread({ sessionId: 'cold', lastTurnEndAt: 251 }, state), true)
+})
+
+test('activity previews ignore non-append and interrupted messages without splitting emoji', () => {
+  const event = { type: 'assistant/message', time: 200, data: { message: { content: 'Useful text' } } }
+  const state = foldSessionActivity(initProjectionState(), event)
+  assert.equal(foldSessionActivity(state, { ...event, surfaceOp: 'replace' }), state)
+  assert.equal(foldSessionActivity(state, { ...event, data: { ...event.data, interrupted: true } }), state)
+  assert.equal(foldSessionActivity(state, { ...event, time: 100 }), state)
+  assert.equal(extractMessageSnippet('a🙂b', 2), 'a…')
+})
+
+test('the HTTP route gates owner access and validates method, JSON, and request size', async () => {
+  let route
+  const ctx = {
+    sessionProjections: { register() {} },
+    effect: (setup) => setup(),
+    inject(names, run) {
+      if (names.includes('webServer')) run({
+        effect: this.effect, webServer: { register: (entry) => { route = entry } },
+      })
+    },
+    get: () => undefined,
+  }
+  await apply(ctx)
+  assert.equal(route.auth, 'required')
+  const owner = { principal: { kind: 'owner' } }
+  async function request(method, body, peer = owner, type = 'application/json; charset=utf-8') {
+    const req = Readable.from(body ? [Buffer.from(body)] : [])
+    Object.assign(req, { method, headers: { 'content-type': type } })
+    let status
+    let headers
+    let data
+    await route.handler(req, {
+      writeHead: (code, fields) => { status = code; headers = fields },
+      end: (value) => { data = JSON.parse(value) },
+    }, peer)
+    return { status, headers, data }
+  }
+  assert.equal((await request('GET', '', null)).status, 401)
+  assert.equal((await request('GET', '', { principal: { kind: 'guest' } })).status, 403)
+  assert.equal((await request('GET')).status, 200)
+  const method = await request('DELETE')
+  assert.equal(method.status, 405)
+  assert.equal(method.headers.Allow, 'GET, POST')
+  assert.equal((await request('POST', '{}', owner, 'text/plain')).status, 415)
+  assert.equal((await request('POST', '[]')).status, 400)
+  assert.equal((await request('POST', ' '.repeat(65_537))).status, 413)
+})
+
+test('failed pin storage rolls native membership back and keeps the write queue usable', async () => {
+  let tool
+  let state = createInitialGlobalState(100)
+  let refuseWrite = true
+  let releasePin
+  const held = new Promise((resolve) => { releasePin = resolve })
+  const membership = new Set()
+  const calls = []
+  const registry = {
+    get pinnedSessionIds() { return [...membership] },
+    async pinSession(id) { calls.push('pin'); await held; membership.add(id) },
+    async unpinSession(id) { calls.push('unpin'); membership.delete(id) },
+  }
+  const ctx = {
+    sessionProjections: { register() {} }, effect: (setup) => setup(),
+    inject(names, run) {
+      if (names.includes('tools')) run({ effect: this.effect, tools: { register: (entry) => { tool = entry } } })
+      if (names.includes('storageDomain')) run({ effect: this.effect, storageDomain: {
+        async open() {
+          return { close: async () => {}, global: { get: () => state, async set(next) {
+            if (refuseWrite) { refuseWrite = false; throw new Error('test write failed') }
+            state = next
+          } } }
+        },
+      } })
+    },
+    get: (key) => key === 'workspaceRegistry' ? registry : undefined,
+  }
+  await apply(ctx)
+  const first = tool.execute({ action: 'pin_space', session_id: 's-1' })
+  const second = tool.execute({ action: 'mark_unread', session_id: 's-2' })
+  releasePin()
+  assert.equal((await first).ok, false)
+  assert.equal((await second).ok, true)
+  assert.deepEqual(calls, ['pin', 'unpin'])
+  assert.deepEqual([...membership], [])
+  assert.deepEqual(state.pinScopes, {})
+  assert.equal(state.forceUnread['s-2'], true)
+})
+
+test('accent normalization takes #RGB, #RRGGBB and bare hex, and rejects the rest', () => {
+  assert.equal(normalizeAccentColor('#4176e6'), '#4176E6')
+  assert.equal(normalizeAccentColor('4176E6'), '#4176E6')
+  assert.equal(normalizeAccentColor('  #abc '), '#AABBCC')
+  assert.equal(normalizeAccentColor(''), '')
+  assert.equal(normalizeAccentColor('rebeccapurple'), '')
+  assert.equal(normalizeAccentColor('#12345'), '')
+  assert.equal(normalizeAccentColor(null), '')
+})
+
+test('set_appearance overrides the brand token and resets back to it', () => {
+  const base = createInitialGlobalState(1000)
+  assert.deepEqual(base.appearance, createDefaultAppearance(), 'defaults follow DSH')
+
+  const custom = reduceSetAppearance(base, { accent: '#0e9f9f' })
+  assert.equal(custom.appearance.accent, '#0E9F9F')
+  assert.ok(custom.revision > base.revision)
+
+  // A half-typed or malformed value never wipes the saved color.
+  const ignored = reduceSetAppearance(custom, { accent: '#12' })
+  assert.equal(ignored.appearance.accent, '#0E9F9F')
+
+  const reset = reduceSetAppearance(custom, { accent: '' })
+  assert.equal(reset.appearance.accent, '')
+
+  // Documents written before the field existed still parse.
+  const legacy = SessionSidebarGlobalStateSchema.parse({ revision: 3, baselineAt: 5 })
+  assert.deepEqual(legacy.appearance, createDefaultAppearance())
+  assert.equal(SessionSidebarGlobalStateSchema.parse({ appearance: { accent: '#ABCDEF' } }).appearance.accent, '#ABCDEF')
+})
+
+test('state colors, appearance switches and custom css vars round-trip', () => {
+  let state = createInitialGlobalState(1000)
+
+  state = reduceSetAppearance(state, { unread: '#e5484d', running: '#0e9f9f' })
+  assert.equal(state.appearance.unread, '#E5484D')
+  assert.equal(state.appearance.running, '#0E9F9F')
+  assert.equal(state.appearance.pinned, '', 'untouched fields keep inheriting')
+
+  state = reduceSetAppearance(state, { intensity: 'strong', density: 'compact', tintPriority: false })
+  assert.equal(state.appearance.intensity, 'strong')
+  assert.equal(state.appearance.density, 'compact')
+  assert.equal(state.appearance.tintPriority, false)
+
+  // Invalid enum / boolean values are ignored instead of corrupting the state.
+  const ignored = reduceSetAppearance(state, { intensity: 'max', density: 'huge', tintPriority: 'no' })
+  assert.equal(ignored.appearance.intensity, 'strong')
+  assert.equal(ignored.appearance.density, 'compact')
+  assert.equal(ignored.appearance.tintPriority, false)
+
+  state = reduceSetAppearance(state, { cssVars: '  --dshAp-accent: #123456;  ' })
+  assert.equal(state.appearance.cssVars, '--dshAp-accent: #123456;')
+
+  // Schema caps the advanced payload and normalizes colors read from disk.
+  const parsed = SessionSidebarGlobalStateSchema.parse({
+    appearance: { unread: '#abc', intensity: 'soft', tintPriority: false, cssVars: 'x'.repeat(5000) },
+  })
+  assert.equal(parsed.appearance.unread, '#AABBCC')
+  assert.equal(parsed.appearance.intensity, 'soft')
+  assert.equal(parsed.appearance.tintPriority, false)
+  assert.equal(parsed.appearance.cssVars, '', 'oversized css payload is dropped')
 })
