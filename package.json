@@ -25,6 +25,7 @@
     "README.en.md",
     "docs/*.gif",
     "docs/session-sidebar-banner.webp",
+    "docs/runtime-*.webp",
     "docs/generate_demo_gif.py",
     "docs/generate_demo_gifs.py"
   ],

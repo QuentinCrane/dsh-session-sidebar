@@ -13,9 +13,20 @@ When you have a dozen sessions open in DeepSeek Harness (DSH), the built-in side
 
 `dsh-session-sidebar` brings a Codex-inspired sidebar to DSH Web and Desktop. It adds an **Activity View** that puts running, blocked, and unread chats in one place, plus a top-level **Pinned** list so you can pin cross-project chats above individual workspace folders.
 
-## Preview
+## Runtime screenshots
+
+These two sample workspaces are open in DSH Web. The pinned sessions keep their workspace labels on the left. On the right, Activity brings one running session and two unread sessions to the top.
+
+| Cross-workspace pins | Activity and unread sessions |
+| --- | --- |
+| ![Two pinned sessions labeled with their source workspaces, Atlas and Orbit](./docs/runtime-pins.webp) | ![The Activity view shows one running session and two sessions with blue unread dots](./docs/runtime-activity.webp) |
+
+<details>
+<summary>Watch the pinning and activity walkthrough</summary>
 
 ![Session Sidebar Demo](./docs/sidebar-demo.gif)
+
+</details>
 
 - **Pinning & drag ordering**: Pin frequently used chats to the top-level **Pinned** list (tagged with the source workspace badge) or keep them pinned inside their own workspace; switch modes easily and drag rows to reorder.
 - **Activity View & Priority triage**: Click the bell in the sidebar header (or press `⌥⌘U` / `Ctrl+Alt+U`) to see running (with live spinner and subagent count), awaiting-action, and unread chats under **Priority**, then mark everything read in one click when you're caught up.
